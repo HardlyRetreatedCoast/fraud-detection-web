@@ -185,7 +185,9 @@ def show_table(data: pd.DataFrame):
 # 注意：資料存在網站記憶體裡，網站休眠或重新部署後會清空（Demo 用途足夠）。
 # =========================================================
 REPORT_STATUS = ["待覆核", "覆核中", "已確認詐欺", "已確認正常"]
-REPORT_KINDS = ["不是我本人交易", "是我本人交易", "金額或商家有誤", "其他問題"]
+KIND_NOT_ME = "非本人交易申報"
+KIND_IS_ME = "本人交易確認"
+DISPUTE_TYPES = ["金額有誤", "重複扣款", "未收到商品或服務", "其他"]
 
 
 @st.cache_resource
@@ -193,7 +195,8 @@ def get_report_store():
     return []          # 每一筆回報是一個 dict
 
 
-def add_report(customer: str, txn_id: int, kind: str, detail: str, contact: str):
+def add_report(customer: str, txn_id: int, kind: str, detail: str, contact: str,
+               status: str = "待覆核", handler: str = ""):
     """新增一筆顧客回報（前台會呼叫這個函式）"""
     store = get_report_store()
     match = df.loc[df["TransactionID"] == txn_id]
@@ -207,8 +210,8 @@ def add_report(customer: str, txn_id: int, kind: str, detail: str, contact: str)
         "回報類型": kind,
         "顧客說明": detail,
         "聯絡方式": contact,
-        "處理狀態": "待覆核",
-        "處理人員": "",
+        "處理狀態": status,
+        "處理人員": handler,
         "覆核備註": "",
     })
 
@@ -608,7 +611,7 @@ def render_reports_tab():
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("全部回報", len(store))
     c2.metric("待處理", pending_count())
-    c3.metric("顧客否認交易", sum(r["回報類型"] == "不是我本人交易" for r in store))
+    c3.metric("非本人交易申報", sum(r["回報類型"] == KIND_NOT_ME for r in store))
     c4.metric("已確認詐欺", sum(r["處理狀態"] == "已確認詐欺" for r in store))
 
     if not store:
@@ -648,9 +651,9 @@ def render_reports_tab():
 
     # 前台完成前，先用這個按鈕產生測試資料
     with st.expander("測試用：新增一筆示範回報"):
-        if st.button("隨機產生一筆「顧客否認交易」回報"):
+        if st.button("隨機產生一筆「非本人交易申報」"):
             t = df.loc[df["level"] == "高風險"].sample(1).iloc[0]
-            add_report("示範顧客", int(t["TransactionID"]), "不是我本人交易",
+            add_report("示範顧客", int(t["TransactionID"]), KIND_NOT_ME,
                        "我沒有在這個時間刷卡，也不認得這筆消費。", "0912-345-678")
             st.rerun()
 
@@ -682,30 +685,270 @@ def render_login():
 
 
 # =========================================================
-# 4. 前台（顧客端）— 第 2 步會做完整功能，目前先放歡迎頁
+# 4. 前台（顧客端網路銀行）
 # =========================================================
-def render_front():
+# 模擬顧客：帳號 → 預設密碼（可在 Streamlit Secrets 的 [customers] 覆蓋）
+DEFAULT_CUSTOMERS = {"SamChuang": "sam2026", "DentonLin": "denton2026", "FredLin": "fred2026"}
+
+# 每位模擬顧客的「消費習慣」：從真實資料中挑出符合條件的交易分配給他
+CUSTOMER_PROFILES = {
+    "SamChuang": {"card4": "visa", "card6": "debit", "email": "gmail.com", "last4": "4821", "n_high": 2, "seed": 11},
+    "DentonLin": {"card4": "mastercard", "card6": "credit", "email": "yahoo.com", "last4": "7390", "n_high": 2, "seed": 22},
+    "FredLin":   {"card4": "visa", "card6": "credit", "email": "hotmail.com", "last4": "1156", "n_high": 1, "seed": 33},
+}
+N_NORMAL_TXNS = 12        # 每位顧客的一般交易筆數
+SHIFT_TO_RECENT = True    # True：把交易日期平移到最近 30 天，看起來像「近期交易」
+CARD6_ZH = {"debit": "簽帳金融卡", "credit": "信用卡"}
+
+
+def get_customer_accounts():
+    try:
+        return dict(st.secrets["customers"])
+    except Exception:
+        return DEFAULT_CUSTOMERS
+
+
+@st.cache_data
+def build_customer_txns(name: str) -> pd.DataFrame:
+    """依顧客的消費習慣，從真實交易中挑出他的交易紀錄（固定亂數種子，每次結果相同）"""
+    p = CUSTOMER_PROFILES[name]
+    same_card = (df["card4"] == p["card4"]) & (df["card6"] == p["card6"])
+
+    normal_pool = df[same_card & (df["level"] == "低風險") & (df["P_emaildomain"] == p["email"])]
+    if len(normal_pool) < N_NORMAL_TXNS:
+        normal_pool = df[same_card & (df["level"] == "低風險")]
+    high_pool = df[same_card & (df["level"] == "高風險")]
+    if len(high_pool) < p["n_high"]:
+        high_pool = df[df["level"] == "高風險"]
+
+    normal = normal_pool.sample(N_NORMAL_TXNS, random_state=p["seed"])
+    high = high_pool.sample(p["n_high"], random_state=p["seed"])
+    txns = pd.concat([normal, high])
+
+    if SHIFT_TO_RECENT:
+        rng = np.random.default_rng(p["seed"])
+        days_ago = np.concatenate([rng.integers(3, 31, len(normal)),   # 一般交易：3～30 天前
+                                   rng.integers(0, 3, len(high))])     # 可疑交易：最近 0～2 天
+        today = pd.Timestamp(datetime.now(ZoneInfo("Asia/Taipei")).date())
+        time_of_day = (txns["Date"] - txns["Date"].dt.normalize()).values
+        txns["交易時間"] = today - pd.to_timedelta(days_ago, unit="D") + time_of_day
+    else:
+        txns["交易時間"] = txns["Date"]
+    return txns.sort_values("交易時間", ascending=False)
+
+
+def latest_report(customer: str, txn_id: int):
+    reports = [r for r in get_report_store() if r["顧客"] == customer and r["交易編號"] == txn_id]
+    return reports[-1] if reports else None
+
+
+def customer_status(rep) -> str:
+    """把後台的處理狀態，轉成顧客端顯示的狀態"""
+    if rep["回報類型"] == KIND_IS_ME:
+        return "已確認為本人交易"
+    return {
+        "待覆核": "已受理，待覆核",
+        "覆核中": "覆核中",
+        "已確認詐欺": "覆核完成：確認為非本人交易",
+        "已確認正常": "覆核完成：確認為本人交易",
+    }[rep["處理狀態"]]
+
+
+def fmt_txn_time(ts) -> str:
+    return pd.Timestamp(ts).strftime("%Y-%m-%d %H:%M")
+
+
+# ---------------------------------------------------------
+# 4-1. 前台首頁（未登入）
+# ---------------------------------------------------------
+def render_customer_landing():
     top_l, top_r = st.columns([5, 1])
     with top_l:
-        st.title(BANK_NAME)
-        st.caption("顧客服務中心｜您的每一筆交易，我們都替您把關")
+        st.title(f"{BANK_NAME} 網路銀行")
+        st.caption("個人網路銀行｜交易安全中心")
     with top_r:
         st.write("")
         if st.button("內部人員入口", width="stretch"):
             st.session_state.page = "login"
             st.rerun()
 
-    st.info("顧客專區建置中，即將開放以下服務：")
-    c1, c2, c3 = st.columns(3)
-    with c1, st.container(border=True):
-        st.markdown("#### 交易紀錄")
-        st.write("隨時查看您近期的每一筆刷卡交易。")
-    with c2, st.container(border=True):
-        st.markdown("#### 可疑交易提醒")
-        st.write("系統偵測到異常交易時，第一時間通知您。")
-    with c3, st.container(border=True):
-        st.markdown("#### 交易確認與回報")
-        st.write("一鍵回覆「是我本人」或「不是我」，由專人協助處理。")
+    left, right = st.columns([1, 1.3], gap="large")
+    with left, st.container(border=True):
+        st.markdown("#### 會員登入")
+        with st.form("customer_login"):
+            username = st.text_input("使用者代號")
+            password = st.text_input("密碼", type="password")
+            submitted = st.form_submit_button("登入", type="primary", width="stretch")
+        if submitted:
+            accounts = get_customer_accounts()
+            if username in accounts and username in CUSTOMER_PROFILES and \
+                    hmac.compare_digest(password, str(accounts[username])):
+                st.session_state.customer = username
+                st.rerun()
+            else:
+                st.error("使用者代號或密碼錯誤，請重新輸入。")
+
+    with right:
+        st.markdown("#### 交易安全服務")
+        st.markdown(
+            """
+**交易異常通知**
+系統以機器學習模型即時監控每一筆交易，偵測到異常時通知您進行確認。
+
+**非本人交易申報**
+如發現非本人授權之交易，可線上提出申報，由風控人員進行覆核。
+
+**交易爭議處理**
+對交易金額、重複扣款等有疑義時，可線上提出爭議申請並查詢處理進度。
+"""
+        )
+        st.caption("本網站為課程專題之模擬系統，所有顧客與交易資料均為模擬，不涉及真實個人資料。")
+
+
+# ---------------------------------------------------------
+# 4-2. 顧客專區（登入後）
+# ---------------------------------------------------------
+def render_customer_portal():
+    name = st.session_state.customer
+    p = CUSTOMER_PROFILES[name]
+    txns = build_customer_txns(name)
+    card_label = f"{p['card4'].upper()} {CARD6_ZH.get(p['card6'], '')} **** {p['last4']}"
+
+    top_l, top_r = st.columns([5, 1])
+    with top_l:
+        st.title(f"{BANK_NAME} 網路銀行")
+        st.caption(f"{name} 您好｜{card_label}")
+    with top_r:
+        st.write("")
+        if st.button("登出", width="stretch"):
+            st.session_state.customer = None
+            st.session_state.reporting = None
+            st.rerun()
+
+    # 待確認：模型判定為高風險、且顧客尚未回覆的交易
+    flagged = txns[txns["level"] == "高風險"]
+    pending = flagged[[latest_report(name, int(t)) is None for t in flagged["TransactionID"]]]
+    if len(pending):
+        st.warning(f"您有 {len(pending)} 筆交易待確認，請儘速確認是否為本人交易。")
+    else:
+        st.success("目前沒有待確認的交易。")
+
+    tab_alert, tab_hist, tab_progress, tab_dispute = st.tabs(
+        ["待確認交易", "交易明細", "申報與覆核進度", "交易爭議申請"]
+    )
+
+    # ---- 待確認交易 ----
+    with tab_alert:
+        if pending.empty:
+            st.info("目前沒有需要您確認的交易。")
+        for _, t in pending.iterrows():
+            tid = int(t["TransactionID"])
+            with st.container(border=True):
+                info, act = st.columns([2, 1])
+                with info:
+                    st.markdown(f"**交易異常通知**｜交易編號 {tid}")
+                    st.markdown(
+                        f"交易時間：{fmt_txn_time(t['交易時間'])}　　"
+                        f"交易金額：**USD {t['TransactionAmt']:,.2f}**  \n"
+                        f"交易卡片：{card_label}　　"
+                        f"交易裝置：{'未提供' if t['DeviceType'] == '未知' else t['DeviceType']}"
+                    )
+                    st.caption("系統偵測到此筆交易與您的消費模式不符，請確認是否為本人交易。")
+                with act:
+                    if st.button("確認為本人交易", key=f"me_{tid}", width="stretch"):
+                        add_report(name, tid, KIND_IS_ME, "顧客確認為本人交易。", "",
+                                   status="已確認正常", handler="系統（顧客確認）")
+                        st.toast("已確認為本人交易，感謝您的配合。")
+                        st.rerun()
+                    if st.button("申報非本人交易", key=f"notme_{tid}", type="primary", width="stretch"):
+                        st.session_state.reporting = tid
+                        st.rerun()
+
+                if st.session_state.get("reporting") == tid:
+                    with st.form(f"report_form_{tid}"):
+                        st.markdown("**非本人交易申報**")
+                        detail = st.text_area("情況說明（選填）", placeholder="例：本人未於該時間進行任何網路消費。")
+                        contact = st.text_input("聯絡電話（必填）")
+                        freeze = st.checkbox("同意暫停此卡片交易，以避免損失擴大")
+                        c1, c2 = st.columns(2)
+                        send = c1.form_submit_button("送出申報", type="primary", width="stretch")
+                        cancel = c2.form_submit_button("取消", width="stretch")
+                    if cancel:
+                        st.session_state.reporting = None
+                        st.rerun()
+                    if send:
+                        if not contact.strip():
+                            st.error("請填寫聯絡電話。")
+                        else:
+                            note = detail.strip() or "（未填寫）"
+                            if freeze:
+                                note += "【顧客同意暫停卡片】"
+                            add_report(name, tid, KIND_NOT_ME, note, contact.strip())
+                            st.session_state.reporting = None
+                            st.toast("申報已受理，風控人員將儘速進行覆核。")
+                            st.rerun()
+
+    # ---- 交易明細 ----
+    with tab_hist:
+        def status_of(row):
+            rep = latest_report(name, int(row["TransactionID"]))
+            if rep:
+                return customer_status(rep)
+            return "待確認" if row["level"] == "高風險" else "正常"
+
+        hist = pd.DataFrame({
+            "交易時間": txns["交易時間"].map(fmt_txn_time),
+            "交易編號": txns["TransactionID"].astype(int),
+            "金額 (USD)": txns["TransactionAmt"],
+            "產品類別": txns["ProductCD"],
+            "交易裝置": txns["DeviceType"].replace("未知", "未提供"),
+            "狀態": txns.apply(status_of, axis=1),
+        })
+        st.dataframe(hist, hide_index=True, width="stretch",
+                     column_config={"金額 (USD)": st.column_config.NumberColumn(format="$%.2f")})
+        if SHIFT_TO_RECENT:
+            st.caption("交易時間為模擬顯示日期。")
+
+    # ---- 申報與覆核進度 ----
+    with tab_progress:
+        mine = [r for r in get_report_store() if r["顧客"] == name]
+        if not mine:
+            st.info("目前沒有申報或爭議案件。")
+        step = {"待覆核": 1, "覆核中": 2, "已確認詐欺": 3, "已確認正常": 3}
+        for r in reversed(mine):
+            with st.container(border=True):
+                a, b = st.columns([2, 1])
+                a.markdown(f"**案件編號 {r['回報編號']}**｜{r['回報類型']}")
+                a.caption(f"交易編號 {r['交易編號']}｜提交時間 {r['回報時間']}")
+                b.markdown(f"**{customer_status(r)}**")
+                st.progress(step[r["處理狀態"]] / 3, text="已受理 → 覆核中 → 覆核完成")
+
+    # ---- 交易爭議申請 ----
+    with tab_dispute:
+        st.markdown("對交易金額、重複扣款等有疑義時，請填寫以下申請，我們將於受理後進行覆核。")
+        options = {
+            int(t["TransactionID"]): f"{fmt_txn_time(t['交易時間'])}｜USD {t['TransactionAmt']:,.2f}｜交易編號 {int(t['TransactionID'])}"
+            for _, t in txns.iterrows()
+        }
+        with st.form("dispute_form", clear_on_submit=True):
+            tid = st.selectbox("爭議交易", list(options), format_func=options.get)
+            dtype = st.selectbox("爭議類型", DISPUTE_TYPES)
+            detail = st.text_area("爭議說明（必填）")
+            contact = st.text_input("聯絡電話（必填）")
+            send = st.form_submit_button("提交申請", type="primary")
+        if send:
+            if not detail.strip() or not contact.strip():
+                st.error("請填寫爭議說明與聯絡電話。")
+            else:
+                add_report(name, int(tid), f"交易爭議：{dtype}", detail.strip(), contact.strip())
+                st.success("爭議申請已受理，可至「申報與覆核進度」查詢處理狀態。")
+
+
+def render_front():
+    if st.session_state.get("customer"):
+        render_customer_portal()
+    else:
+        render_customer_landing()
 
 
 # =========================================================
@@ -714,6 +957,8 @@ def render_front():
 if "page" not in st.session_state:
     st.session_state.page = "front"
     st.session_state.user = None
+    st.session_state.customer = None
+    st.session_state.reporting = None
 
 if st.session_state.page == "back" and st.session_state.user:
     render_backend()
