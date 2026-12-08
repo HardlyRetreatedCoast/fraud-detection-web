@@ -22,7 +22,7 @@ import streamlit as st
 # ---------------------------------------------------------
 # 0. 基本設定
 # ---------------------------------------------------------
-st.set_page_config(page_title="交易預警與覆核平台", page_icon="🛡️", layout="wide")
+st.set_page_config(page_title="交易預警與覆核平台", layout="wide")
 
 BANK_NAME = "模擬銀行"                      # 想換銀行名稱，改這裡就好
 
@@ -32,9 +32,9 @@ START_DATE = pd.Timestamp("2017-11-30")   # TransactionDT 的推估起點（與�
 # 圖表配色（主色藍；風險等級用固定的狀態色，並一律搭配圖示與文字）
 BLUE = "#257de0"
 LEVEL_STYLE = {
-    "高風險": {"color": "#dc3c3d", "icon": "🚨"},
-    "中風險": {"color": "#f18a59", "icon": "⚠️"},
-    "低風險": {"color": "#0aac23", "icon": "✅"},
+    "高風險": {"color": "#dc3c3d"},
+    "中風險": {"color": "#f18a59"},
+    "低風險": {"color": "#0aac23"},
 }
 
 # 欄位中文名稱（顯示用）
@@ -90,6 +90,34 @@ def load_data(fraud_rate: float):
 
 
 metrics = load_metrics()
+
+# ---------------------------------------------------------
+# 訓練過程紀錄（數字抄自 Kaggle 筆記本的訓練輸出）
+# ---------------------------------------------------------
+FOLD_AUC = pd.DataFrame({
+    "折": [f"第 {i} 折" for i in range(1, 7)],
+    "XGBoost":  [0.92605, 0.96232, 0.96186, 0.95355, 0.96663, 0.96925],
+    "CatBoost": [0.92627, 0.94959, 0.94893, 0.93052, 0.95695, 0.95487],
+    "LightGBM": [0.92836, 0.96346, 0.96357, 0.95252, 0.97064, 0.97024],
+})
+# CatBoost 每 500 次迭代的驗證 AUC（第 4、5 折提早停止，所以點比較少）
+CAT_CURVE = {
+    "第 1 折": [0.90172, 0.91358, 0.91878, 0.92149, 0.92383, 0.92513, 0.92622],
+    "第 2 折": [0.91979, 0.93314, 0.93976, 0.94397, 0.94602, 0.94833, 0.94958],
+    "第 3 折": [0.92188, 0.93260, 0.93892, 0.94290, 0.94548, 0.94726, 0.94891],
+    "第 4 折": [0.91292, 0.92427, 0.92858],
+    "第 5 折": [0.93113, 0.94274, 0.94942, 0.95279, 0.95492, 0.95670],
+    "第 6 折": [0.92111, 0.93705, 0.94357, 0.94776, 0.95126, 0.95329, 0.95487],
+}
+CAT_ITERS = [500, 1000, 1500, 2000, 2500, 3000, 3500]
+CAT_MAX_ITER = 3500
+BEST_ITER = pd.DataFrame({
+    "折": [f"第 {i} 折" for i in range(1, 7)],
+    "XGBoost 最佳迭代": [488, 615, 799, 518, 603, 775],
+    "CatBoost 最佳迭代": [3478, 3494, 3496, 1800, 3104, 3496],
+})
+BLEND_WEIGHTS = {"XGBoost": 0.45, "CatBoost": 0.30, "LightGBM": 0.25}
+SERIES_COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17"]
 df, HIGH_CUT, MID_CUT = load_data(metrics["fraud_rate"])
 
 
@@ -101,7 +129,7 @@ def level_badge(level: str) -> str:
     s = LEVEL_STYLE[level]
     return (
         f"<span style='background:{s['color']};color:white;padding:4px 12px;"
-        f"border-radius:999px;font-weight:600'>{s['icon']} {level}</span>"
+        f"border-radius:999px;font-weight:600'>{level}</span>"
     )
 
 
@@ -209,21 +237,21 @@ def render_backend():
     # ---------------------------------------------------------
     top_l, top_r = st.columns([5, 1])
     with top_l:
-        st.title("🛡️ 交易預警與覆核工作台")
+        st.title("交易預警與覆核工作台")
         st.caption(
             f"{BANK_NAME} 風控部門內部系統｜以機器學習模型分析 {len(df):,} 筆線上交易。"
             "資料來源：Kaggle IEEE-CIS Fraud Detection。"
         )
     with top_r:
         st.write("")
-        st.caption(f"👤 已登入：{st.session_state.user}｜📥 待處理回報：{pending_count()} 筆")
+        st.caption(f"已登入：{st.session_state.user}｜待處理回報：{pending_count()} 筆")
         if st.button("登出", width="stretch"):
             st.session_state.page = "front"
             st.session_state.user = None
             st.rerun()
 
     tab_overview, tab_search, tab_list, tab_model, tab_reports = st.tabs(
-        ["📊 風險總覽", "🔍 交易查詢", "🚨 高風險清單", "🧠 模型說明", "📥 顧客回報"]
+        ["風險總覽", "交易查詢", "高風險清單", "模型說明", "顧客回報"]
     )
 
 
@@ -284,7 +312,7 @@ def render_backend():
             st.plotly_chart(style_fig(fig), width="stretch")
             st.caption("只列出交易數 ≥ 1,000 筆的網域，避免樣本太少造成誤判。")
 
-        with st.expander("ℹ️ 風險等級怎麼定義？"):
+        with st.expander("風險等級怎麼定義？"):
             st.markdown(
                 f"""
     - 模型給每筆交易一個 **風險分數（0～1）**。它是**排名百分位**，不是「詐欺機率」。
@@ -308,11 +336,11 @@ def render_backend():
         b1, b2, b3 = st.columns([2, 1, 1])
         with b2:
             st.write("")
-            if st.button("🎲 隨機抽一筆", width="stretch"):
+            if st.button("隨機抽一筆", width="stretch"):
                 st.session_state.query_id = int(df["TransactionID"].sample(1).iloc[0])
         with b3:
             st.write("")
-            if st.button("🚨 抽一筆高風險", width="stretch"):
+            if st.button("抽一筆高風險", width="stretch"):
                 st.session_state.query_id = int(
                     df.loc[df["level"] == "高風險", "TransactionID"].sample(1).iloc[0]
                 )
@@ -410,7 +438,7 @@ def render_backend():
         show_table(view.head(500))
 
         st.download_button(
-            "⬇️ 下載篩選結果（CSV）",
+            "下載篩選結果（CSV）",
             view.drop(columns=["percentile"]).to_csv(index=False).encode("utf-8-sig"),
             file_name="fraud_risk_list.csv",
             mime="text/csv",
@@ -440,6 +468,9 @@ def render_backend():
         c1.metric("訓練交易數", f"{metrics['n_train']:,}")
         c2.metric("詐欺比例", f"{metrics['fraud_rate']:.2%}")
         c3.metric("使用特徵數", f"{metrics['n_features']}")
+
+        st.divider()
+        render_training_analysis()
 
         st.divider()
         st.subheader("方法說明")
@@ -477,6 +508,96 @@ def render_backend():
 
 
 # ---------------------------------------------------------
+# 模型說明分頁：訓練過程分析
+# ---------------------------------------------------------
+def finding_card(col, label, value, text):
+    with col, st.container(border=True, height="stretch"):
+        st.caption(label)
+        st.markdown(f"### {value}")
+        st.write(text)
+
+
+def render_training_analysis():
+    st.subheader("訓練過程分析")
+
+    # ---- 四個重點發現（數字由上面的紀錄即時計算）----
+    gap_blend = metrics["Blend"] - metrics["LightGBM"]
+    gap_model = metrics["LightGBM"] - metrics["CatBoost"]
+    fold_mean = FOLD_AUC[["XGBoost", "CatBoost", "LightGBM"]].mean(axis=1)
+    hard, easy = fold_mean.idxmin(), fold_mean.idxmax()
+    near_cap = int((BEST_ITER["CatBoost 最佳迭代"] >= CAT_MAX_ITER - 150).sum())
+    xgb_lo, xgb_hi = BEST_ITER["XGBoost 最佳迭代"].min(), BEST_ITER["XGBoost 最佳迭代"].max()
+
+    c1, c2, c3, c4 = st.columns(4)
+    finding_card(c1, "融合 vs. 最佳單一模型", f"{gap_blend:+.4f}",
+                 f"Rank 融合（{metrics['Blend']:.4f}）比 LightGBM 單獨使用還低 {abs(gap_blend):.4f}。"
+                 f"表現最好的 LightGBM 只占 {BLEND_WEIGHTS['LightGBM']:.0%} 權重，"
+                 f"最弱的 CatBoost 卻占 {BLEND_WEIGHTS['CatBoost']:.0%}。")
+    finding_card(c2, "最佳單一模型", f"LightGBM {metrics['LightGBM']:.4f}",
+                 f"三個模型中 LightGBM 最好，CatBoost 最弱（{metrics['CatBoost']:.4f}），"
+                 f"兩者相差 {gap_model:.4f}。")
+    finding_card(c3, "各折之間的落差", f"{fold_mean.max() - fold_mean.min():.3f}",
+                 f"{FOLD_AUC['折'][hard]}最難，三模型平均 AUC {fold_mean[hard]:.4f}；"
+                 f"{FOLD_AUC['折'][easy]}最好，平均 {fold_mean[easy]:.4f}。")
+    finding_card(c4, "CatBoost 還沒訓練完", f"{near_cap} / 6 折",
+                 f"有 {near_cap} 折的最佳迭代落在 {CAT_MAX_ITER:,} 次上限的最後 150 次內，"
+                 f"分數仍在上升；相較之下 XGBoost 在第 {xgb_lo}–{xgb_hi} 次就收斂。")
+
+    st.write("")
+    left, right = st.columns(2)
+
+    # ---- 圖一：各折驗證 AUC ----
+    with left, st.container(border=True):
+        st.markdown("#### 各折驗證 AUC")
+        st.caption("每一折以不同月份的資料做驗證。三個模型在各折的高低趨勢一致，代表難易度主要來自資料本身。")
+        long = FOLD_AUC.melt(id_vars="折", var_name="模型", value_name="AUC")
+        fig = px.line(long, x="折", y="AUC", color="模型", markers=True,
+                      color_discrete_sequence=SERIES_COLORS[:3])
+        fig.update_traces(line=dict(width=2), marker=dict(size=8),
+                          hovertemplate="%{y:.4f}<extra>%{fullData.name}</extra>")
+        fig = style_fig(fig, height=340)
+        fig.update_layout(showlegend=True, hovermode="x unified",
+                          legend=dict(orientation="h", y=1.1, x=0, title=None))
+        fig.update_yaxes(title="AUC", tickformat=".3f")
+        fig.update_xaxes(title=None)
+        st.plotly_chart(fig, width="stretch")
+        with st.expander("查看數據表"):
+            st.dataframe(FOLD_AUC.assign(三模型平均=fold_mean.round(4)), hide_index=True, width="stretch")
+
+    # ---- 圖二：CatBoost 學習曲線 ----
+    with right, st.container(border=True):
+        st.markdown("#### CatBoost 學習曲線")
+        st.caption(f"各折驗證 AUC 隨迭代次數的變化。虛線是 {CAT_MAX_ITER:,} 次上限：多數折碰到上限時曲線仍在上升。")
+        curve = pd.DataFrame([
+            {"折": k, "迭代次數": CAT_ITERS[i], "AUC": v}
+            for k, vals in CAT_CURVE.items() for i, v in enumerate(vals)
+        ])
+        fig = px.line(curve, x="迭代次數", y="AUC", color="折", markers=True,
+                      color_discrete_sequence=SERIES_COLORS)
+        fig.update_traces(line=dict(width=2), marker=dict(size=8),
+                          hovertemplate="%{y:.4f}<extra>%{fullData.name}</extra>")
+        fig.add_vline(x=CAT_MAX_ITER, line_dash="dash", line_color="#999999")
+        fig = style_fig(fig, height=340)
+        fig.update_layout(showlegend=True, hovermode="x unified",
+                          legend=dict(orientation="h", y=1.1, x=0, title=None))
+        fig.update_yaxes(title="驗證 AUC", tickformat=".2f")
+        fig.update_xaxes(title="迭代次數", tickformat=",")
+        st.plotly_chart(fig, width="stretch")
+        with st.expander("查看各模型最佳迭代次數"):
+            st.dataframe(BEST_ITER, hide_index=True, width="stretch")
+            st.caption("LightGBM 的最佳迭代次數在訓練時沒有輸出，因此未列出。")
+
+    st.markdown("#### 後續改進方向")
+    st.markdown(
+        """
+1. **調整融合權重**：提高 LightGBM 的比重，或直接改用 LightGBM 單一模型，部署也更簡單。
+2. **讓 CatBoost 訓練完整**：提高迭代上限或學習率，它的分數還有上升空間。
+3. **檢查最難的那一折**：該月份的詐欺樣態可能與其他月份不同，值得進一步分析。
+"""
+    )
+
+
+# ---------------------------------------------------------
 # 後台第五個分頁：顧客回報（覆核佇列）
 # ---------------------------------------------------------
 def render_reports_tab():
@@ -509,7 +630,7 @@ def render_reports_tab():
             key="report_editor",
         )
         b1, b2 = st.columns([1, 1])
-        if b1.button("💾 儲存覆核結果", type="primary", width="stretch"):
+        if b1.button("儲存覆核結果", type="primary", width="stretch"):
             for rec, (_, row) in zip(store, edited.iterrows()):
                 if rec["處理狀態"] != row["處理狀態"] or rec["覆核備註"] != row["覆核備註"]:
                     rec["處理狀態"] = row["處理狀態"]
@@ -518,7 +639,7 @@ def render_reports_tab():
             st.success("已儲存！")
             st.rerun()
         b2.download_button(
-            "⬇️ 下載回報紀錄（CSV）",
+            "下載回報紀錄（CSV）",
             reports.to_csv(index=False).encode("utf-8-sig"),
             file_name="customer_reports.csv",
             mime="text/csv",
@@ -526,7 +647,7 @@ def render_reports_tab():
         )
 
     # 前台完成前，先用這個按鈕產生測試資料
-    with st.expander("🧪 測試用：新增一筆示範回報"):
+    with st.expander("測試用：新增一筆示範回報"):
         if st.button("隨機產生一筆「顧客否認交易」回報"):
             t = df.loc[df["level"] == "高風險"].sample(1).iloc[0]
             add_report("示範顧客", int(t["TransactionID"]), "不是我本人交易",
@@ -541,7 +662,7 @@ def render_login():
     _, mid, _ = st.columns([1, 1.2, 1])
     with mid:
         st.write("")
-        st.markdown("## 🔒 內部人員登入")
+        st.markdown("## 內部人員登入")
         st.caption(f"{BANK_NAME} 風控部門專用，僅限授權員工使用。")
         with st.form("login_form"):
             username = st.text_input("帳號")
@@ -555,7 +676,7 @@ def render_login():
                 st.rerun()
             else:
                 st.error("帳號或密碼錯誤，請再試一次。")
-        if st.button("← 返回顧客首頁"):
+        if st.button("返回顧客首頁"):
             st.session_state.page = "front"
             st.rerun()
 
@@ -566,24 +687,24 @@ def render_login():
 def render_front():
     top_l, top_r = st.columns([5, 1])
     with top_l:
-        st.title(f"🏦 {BANK_NAME}")
+        st.title(BANK_NAME)
         st.caption("顧客服務中心｜您的每一筆交易，我們都替您把關")
     with top_r:
         st.write("")
-        if st.button("🔒 內部人員入口", width="stretch"):
+        if st.button("內部人員入口", width="stretch"):
             st.session_state.page = "login"
             st.rerun()
 
-    st.info("🚧 顧客專區建置中，即將開放以下服務：")
+    st.info("顧客專區建置中，即將開放以下服務：")
     c1, c2, c3 = st.columns(3)
     with c1, st.container(border=True):
-        st.markdown("#### 📄 交易紀錄")
+        st.markdown("#### 交易紀錄")
         st.write("隨時查看您近期的每一筆刷卡交易。")
     with c2, st.container(border=True):
-        st.markdown("#### 🔔 可疑交易提醒")
+        st.markdown("#### 可疑交易提醒")
         st.write("系統偵測到異常交易時，第一時間通知您。")
     with c3, st.container(border=True):
-        st.markdown("#### ✋ 交易確認與回報")
+        st.markdown("#### 交易確認與回報")
         st.write("一鍵回覆「是我本人」或「不是我」，由專人協助處理。")
 
 
