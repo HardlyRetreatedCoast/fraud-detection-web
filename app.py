@@ -282,7 +282,11 @@ def load_metrics():
 @st.cache_data
 def load_data(fraud_rate: float):
     df = pd.read_parquet(DATA_DIR / "web_data.parquet")
-    df["Date"] = START_DATE + pd.to_timedelta(df["TransactionDT"], unit="s")   # 秒數 → 推估日期
+    df["Date"] = START_DATE + pd.to_timedelta(df["TransactionDT"], unit="s")   # 秒數 → 推估日期（2018 年）
+    # 平移時間：整份資料一起往後推「整數天」，讓最後一天的交易落在昨天（台灣時間），避免出現未來的時間。
+    # 全站共用這個日期，後台、商家、個人顧客看到的時間都一致；星期幾的分布也不會被打亂。
+    yesterday = pd.Timestamp(datetime.now(TIMEZONE).date()) - pd.Timedelta(days=1)
+    df["Date"] = df["Date"] + pd.Timedelta(days=(yesterday - df["Date"].max().normalize()).days)
     for col in ["card4", "card6", "P_emaildomain", "DeviceType", "DeviceInfo"]:
         df[col] = df[col].fillna(UNKNOWN)
 
@@ -399,7 +403,7 @@ def show_table(data: pd.DataFrame):
         data.rename(columns=COL_NAMES), hide_index=True, width="stretch",
         column_config={
             "Est. Transaction Time": st.column_config.DatetimeColumn(format="YYYY-MM-DD HH:mm"),
-            "Amount (USD)": st.column_config.NumberColumn(format="$%.2f"),
+            "Amount (USD)": st.column_config.NumberColumn(format="dollar"),
             "Risk Score": st.column_config.ProgressColumn(format="%.3f", min_value=0, max_value=1),
         },
     )
@@ -709,7 +713,8 @@ AUC measures how well the model ranks fraudulent transactions above legitimate o
 """)
         st.info("**Limitations**: Risk scores are rank percentiles, not fraud probabilities. The test set has no public labels, "
                 "so risk levels shown on this site are model predictions, not confirmed outcomes. "
-                "Transaction times are estimated from elapsed seconds, assuming a start date of 2017-11-30.")
+                "Dates are simulated: the source data only records elapsed seconds, so the whole timeline is shifted "
+                "so that the most recent transactions are from yesterday.")
 
     with tab_reports:
         render_reports_tab()
@@ -795,7 +800,7 @@ def render_portfolio_tab():
             "Transactions": st.column_config.NumberColumn(format="localized"),
             "High-risk txns": st.column_config.NumberColumn(format="localized"),
             "Volume (USD)": st.column_config.NumberColumn(format="dollar"),
-            "Avg. ticket (USD)": st.column_config.NumberColumn(format="$%.2f"),
+            "Avg. ticket (USD)": st.column_config.NumberColumn(format="dollar"),
             "High-risk amount (USD)": st.column_config.NumberColumn(format="dollar"),
             "High-risk rate": st.column_config.ProgressColumn(format="percent", min_value=0,
                                                               max_value=float(summ["high_rate"].max())),
@@ -1222,7 +1227,7 @@ def render_reports_tab():
             disabled=[c for c in reports.columns if c not in ("Status", "Review Note")],
             column_config={
                 "Status": st.column_config.SelectboxColumn(options=REPORT_STATUS, required=True),
-                "Amount (USD)": st.column_config.NumberColumn(format="$%.2f"),
+                "Amount (USD)": st.column_config.NumberColumn(format="dollar"),
                 "Client Note": st.column_config.TextColumn(width="medium"),
                 "Review Note": st.column_config.TextColumn(width="medium"),
             },
@@ -1295,7 +1300,6 @@ CUSTOMER_PROFILES = {
     "FredLin":   {"card4": "visa", "card6": "credit", "email": "hotmail.com", "last4": "1156", "n_high": 1, "seed": 33},
 }
 N_NORMAL_TXNS = 12        # 每位顧客的一般交易筆數
-SHIFT_TO_RECENT = True    # True：把交易日期平移到最近 30 天，看起來像「近期交易」
 
 
 def get_customer_accounts():
@@ -1310,26 +1314,21 @@ def build_customer_txns(name: str) -> pd.DataFrame:
     """依顧客的消費習慣，從真實交易中挑出他的交易紀錄（固定亂數種子，每次結果相同）"""
     p = CUSTOMER_PROFILES[name]
     same_card = (df["card4"] == p["card4"]) & (df["card6"] == p["card6"])
-    normal_pool = df[same_card & (df["level"] == LOW) & (df["P_emaildomain"] == p["email"])]
+    # 一般交易取自最近 30 天、可疑交易取自最近 3 天（日期已在 load_data 統一平移到今天）
+    last_day = df["Date"].max().normalize()
+    recent = df["Date"] >= last_day - pd.Timedelta(days=29)
+    very_recent = df["Date"] >= last_day - pd.Timedelta(days=2)
+    normal_pool = df[recent & same_card & (df["level"] == LOW) & (df["P_emaildomain"] == p["email"])]
     if len(normal_pool) < N_NORMAL_TXNS:
-        normal_pool = df[same_card & (df["level"] == LOW)]
-    high_pool = df[same_card & (df["level"] == HIGH)]
+        normal_pool = df[recent & same_card & (df["level"] == LOW)]
+    high_pool = df[very_recent & same_card & (df["level"] == HIGH)]
     if len(high_pool) < p["n_high"]:
-        high_pool = df[df["level"] == HIGH]
+        high_pool = df[recent & (df["level"] == HIGH)]
 
     normal = normal_pool.sample(N_NORMAL_TXNS, random_state=p["seed"])
     high = high_pool.sample(p["n_high"], random_state=p["seed"])
     txns = pd.concat([normal, high])
-
-    if SHIFT_TO_RECENT:
-        rng = np.random.default_rng(p["seed"])
-        days_ago = np.concatenate([rng.integers(3, 31, len(normal)),   # 一般交易：3～30 天前
-                                   rng.integers(0, 3, len(high))])     # 可疑交易：最近 0～2 天
-        today = pd.Timestamp(datetime.now(TIMEZONE).date())
-        time_of_day = (txns["Date"] - txns["Date"].dt.normalize()).values
-        txns["DisplayTime"] = today - pd.to_timedelta(days_ago, unit="D") + time_of_day
-    else:
-        txns["DisplayTime"] = txns["Date"]
+    txns["DisplayTime"] = txns["Date"]
     return txns.sort_values("DisplayTime", ascending=False)
 
 
@@ -1579,9 +1578,8 @@ def render_customer_portal():
             "Status": txns.apply(status_of, axis=1),
         })
         st.dataframe(hist, hide_index=True, width="stretch",
-                     column_config={"Amount (USD)": st.column_config.NumberColumn(format="$%.2f")})
-        if SHIFT_TO_RECENT:
-            st.caption("Transaction times are simulated display dates.")
+                     column_config={"Amount (USD)": st.column_config.NumberColumn(format="dollar")})
+        st.caption("Transaction dates are simulated (shifted to the present).")
 
     # ---- Statement Risk Check（顧客上傳，最近鄰居法估計）----
     with tab_bill:
@@ -1700,7 +1698,7 @@ def render_bill_check(name: str, client_type: str = "Personal"):
     view = res.sort_values(["Risk Level", "_score"], key=lambda s: s.map(order) if s.name == "Risk Level" else -s)
     st.dataframe(view.drop(columns=["_score"]), hide_index=True, width="stretch",
                  column_config={
-                     "Amount (USD)": st.column_config.NumberColumn(format="$%.2f"),
+                     "Amount (USD)": st.column_config.NumberColumn(format="dollar"),
                      "High-Risk Share of Similar Txns": st.column_config.ProgressColumn(format="percent", min_value=0, max_value=1),
                  })
     st.caption(f"Each transaction is compared with the {KNN_K} most similar historical transactions. "
@@ -1835,7 +1833,7 @@ def render_merchant_portal():
         fig.update_yaxes(tickprefix="$", tickformat="~s", title=None)
         fig.update_xaxes(title=None)
         st.plotly_chart(style_fig(fig, height=300), width="stretch")
-        st.caption("Transaction times are estimated from the source data.")
+        st.caption("Transaction dates are simulated (shifted to the present).")
 
     # ---- Flagged Transactions：商家逐筆決定 ----
     with tab_flag:
@@ -1869,7 +1867,7 @@ def render_merchant_portal():
                 table, hide_index=True, width="stretch", key=f"flag_editor_{show}",
                 disabled=[c for c in table.columns if c not in ("Decision", "Note")],
                 column_config={
-                    "Amount (USD)": st.column_config.NumberColumn(format="$%.2f"),
+                    "Amount (USD)": st.column_config.NumberColumn(format="dollar"),
                     "Risk score": st.column_config.ProgressColumn(format="%.1f", min_value=0, max_value=100),
                     "Decision": st.column_config.SelectboxColumn(options=DECISIONS, required=True),
                     "Note": st.column_config.TextColumn(width="medium"),
