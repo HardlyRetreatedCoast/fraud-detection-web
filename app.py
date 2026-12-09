@@ -23,9 +23,9 @@ import streamlit as st
 # ---------------------------------------------------------
 # 0. 基本設定
 # ---------------------------------------------------------
-st.set_page_config(page_title="Transaction Alert & Review Platform", layout="wide")
+st.set_page_config(page_title="Logan Cox | Online Banking", page_icon=":material/account_balance:", layout="wide")
 
-BANK_NAME = "Demo Bank"                   # 想換銀行名稱，改這裡就好
+BANK_NAME = "Logan Cox"                   # 銀行名稱（虛構）
 TIMEZONE = ZoneInfo("Asia/Taipei")
 
 DATA_DIR = Path(__file__).parent          # 資料檔和 app.py 放在同一個資料夾
@@ -37,8 +37,9 @@ LEVEL_COLOR = {HIGH: "#dc3c3d", MEDIUM: "#f18a59", LOW: "#0aac23"}
 UNKNOWN = "Unknown"                       # 原始資料的缺值
 NOT_PROVIDED = "Not provided"             # 顧客沒有提供的欄位
 
-BLUE = "#257de0"
-SERIES_COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17"]
+# 圖表配色：以品牌藍為首，已用色盲模擬檢查，相鄰顏色在各種色覺下都分得出來
+BLUE = "#2F6DB5"
+SERIES_COLORS = ["#2F6DB5", "#D08C2C", "#1F9E89", "#8A6FC7", "#7A8B22", "#D2689A"]
 
 # Product code 的顯示名稱
 # 原始資料的 ProductCD 是匿名代碼（W/C/R/H/S），以下名稱是依資料特徵推估的交易性質：
@@ -59,6 +60,144 @@ def product_label(code, with_code=False) -> str:
     """把代碼換成名稱；後台加上原始代碼方便對照，例如 International purchase (C)"""
     name = PRODUCT_LABEL.get(code, code)
     return f"{name} ({code})" if with_code and code in PRODUCT_LABEL else name
+
+
+# =========================================================
+# 品牌與版面樣式（Logan Cox）
+# ---------------------------------------------------------
+# 顏色、字型的主設定在 .streamlit/config.toml；這裡補上 Logo、標題列、卡片等細節樣式。
+# =========================================================
+NAVY = "#14284B"      # 品牌主色：深海軍藍
+NAVY_2 = "#1D3F72"
+GOLD = "#C59D45"      # 點綴色：金色
+INK = "#1A2433"       # 內文
+MUTED = "#5B6676"     # 次要文字
+LINE = "#DCE2EA"      # 邊框
+SOFT = "#F4F6F9"      # 淺底色
+
+ICONS = {   # 簡單線條圖示（原創，SVG path）
+    "bell": "M12 3a6 6 0 0 0-6 6v4l-2 3h16l-2-3V9a6 6 0 0 0-6-6z M10 19a2 2 0 0 0 4 0",
+    "shield": "M12 3l7 3v5c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6l7-3z M9 12l2 2 4-4",
+    "scale": "M12 4v16 M6 20h12 M5 7h14 M5 7l-3 6a3 3 0 0 0 6 0z M19 7l-3 6a3 3 0 0 0 6 0z",
+    "upload": "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z M14 3v5h5 M12 17v-6 M9 14l3-3 3 3",
+}
+
+
+def icon_svg(name: str, size: int = 22, color: str = NAVY) -> str:
+    return (f'<svg width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" '
+            f'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+            f'<path d="{ICONS[name]}"/></svg>')
+
+
+def logo_svg(size: int = 44) -> str:
+    """LC 字母標誌：深藍底、金色邊框與襯線字母"""
+    return (f'<svg width="{size}" height="{size}" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg" '
+            f'role="img" aria-label="{BANK_NAME} logo">'
+            f'<rect x="2" y="2" width="44" height="44" rx="10" fill="{NAVY}" stroke="{GOLD}" stroke-width="2"/>'
+            f'<text x="24" y="30" text-anchor="middle" font-family="Georgia, \'Source Serif 4\', serif" '
+            f'font-size="19" font-weight="700" fill="{GOLD}" letter-spacing="0.5">LC</text>'
+            f'<line x1="15" y1="35.5" x2="33" y2="35.5" stroke="{GOLD}" stroke-width="1.4"/></svg>')
+
+
+def inject_css():
+    st.markdown(f"""
+<style>
+/* 隱藏 Streamlit 預設的選單與部署按鈕，讓頁面更像正式網站 */
+#MainMenu, [data-testid="stAppDeployButton"], footer {{ visibility: hidden; }}
+[data-testid="stHeader"] {{ background: transparent; }}
+[data-testid="stMainBlockContainer"] {{ padding-top: 1.6rem; max-width: 1200px; }}
+[data-testid="stHeading"] :is(h1, h2, h3, h4), [data-testid="stMarkdownContainer"] :is(h1, h2, h3, h4) {{
+    color: {NAVY} !important; font-family: 'Source Serif 4', Georgia, serif !important; letter-spacing: -0.01em; }}
+
+/* 指標卡片 */
+[data-testid="stMetric"] {{ background: #fff; border: 1px solid {LINE}; border-radius: 12px;
+    padding: 14px 18px; box-shadow: 0 1px 3px rgba(20,40,75,.06); }}
+[data-testid="stMetricValue"] {{ color: {NAVY}; }}
+[data-testid="stMetricLabel"] p {{ color: {MUTED}; font-weight: 600; }}
+
+/* 分頁標籤 */
+.stTabs [data-baseweb="tab"] p {{ font-weight: 600; }}
+
+/* 頂部品牌列 */
+[class*="st-key-brandbar"] {{ background: linear-gradient(120deg, {NAVY} 0%, {NAVY_2} 100%);
+    border-radius: 14px; padding: 12px 22px; margin-bottom: 8px; }}
+[class*="st-key-brandbar"] button {{ background: transparent; border: 1px solid rgba(255,255,255,.55); }}
+[class*="st-key-brandbar"] button p {{ color: #fff; font-weight: 600; }}
+[class*="st-key-brandbar"] button:hover {{ border-color: {GOLD}; }}
+[class*="st-key-brandbar"] button:hover p {{ color: {GOLD}; }}
+.lc-brand {{ display: flex; align-items: center; gap: 14px; }}
+.lc-name {{ font-family: 'Source Serif 4', Georgia, serif; color: #fff; font-size: 1.45rem; font-weight: 700;
+    letter-spacing: .14em; line-height: 1.1; }}
+.lc-sub {{ color: #C9D3E3; font-size: .82rem; letter-spacing: .06em; text-transform: uppercase; margin-top: 2px; }}
+.lc-note {{ color: #C9D3E3; font-size: .8rem; text-align: right; margin-bottom: 6px; }}
+
+/* 前台首頁：主視覺區 */
+.st-key-hero {{ background: linear-gradient(135deg, {NAVY} 0%, {NAVY_2} 70%, #24508C 100%);
+    border-radius: 18px; padding: 44px 40px; margin: 6px 0 26px 0; }}
+.lc-hero-kicker {{ color: {GOLD}; font-size: .8rem; font-weight: 700; letter-spacing: .16em; text-transform: uppercase; }}
+.lc-hero-title {{ font-family: 'Source Serif 4', Georgia, serif; color: #fff; font-size: 2.6rem; font-weight: 700;
+    line-height: 1.15; margin: 10px 0 14px 0; }}
+.lc-hero-text {{ color: #D5DDEA; font-size: 1.05rem; line-height: 1.6; max-width: 34rem; }}
+.lc-hero-points {{ margin-top: 22px; display: grid; gap: 10px; }}
+.lc-hero-points div {{ color: #fff; font-size: .95rem; display: flex; gap: 10px; align-items: center; }}
+.lc-dot {{ width: 8px; height: 8px; border-radius: 50%; background: {GOLD}; flex: none; }}
+.st-key-logincard {{ background: #fff; border-radius: 14px; padding: 26px 26px 18px 26px;
+    box-shadow: 0 14px 40px rgba(5,15,35,.35); }}
+.lc-login-title {{ font-family: 'Source Serif 4', Georgia, serif; color: {NAVY}; font-size: 1.35rem; font-weight: 700; }}
+.lc-login-sub {{ color: {MUTED}; font-size: .88rem; margin-bottom: 6px; }}
+
+/* 服務卡片、流程、頁尾 */
+.lc-section-title {{ font-family: 'Source Serif 4', Georgia, serif; color: {NAVY}; font-size: 1.6rem;
+    font-weight: 700; margin: 8px 0 4px 0; }}
+.lc-section-sub {{ color: {MUTED}; margin-bottom: 16px; }}
+.lc-grid {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }}
+.lc-card {{ background: #fff; border: 1px solid {LINE}; border-radius: 14px; padding: 20px;
+    box-shadow: 0 1px 3px rgba(20,40,75,.05); }}
+.lc-icon {{ width: 42px; height: 42px; border-radius: 10px; background: #EAF0F8; display: flex;
+    align-items: center; justify-content: center; margin-bottom: 12px; }}
+.lc-card-title {{ color: {NAVY}; font-weight: 700; margin-bottom: 6px; }}
+.lc-card-text {{ color: {MUTED}; font-size: .92rem; line-height: 1.5; }}
+.lc-steps {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 6px; }}
+.lc-step {{ background: {SOFT}; border-radius: 14px; padding: 20px; }}
+.lc-step-num {{ width: 30px; height: 30px; border-radius: 50%; background: {NAVY}; color: {GOLD};
+    font-weight: 700; display: flex; align-items: center; justify-content: center; margin-bottom: 10px; }}
+.lc-footer {{ margin-top: 36px; padding: 18px 4px; border-top: 1px solid {LINE}; color: {MUTED};
+    font-size: .82rem; display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; }}
+@media (max-width: 900px) {{ .lc-grid {{ grid-template-columns: repeat(2, 1fr); }}
+    .lc-steps {{ grid-template-columns: 1fr; }} .lc-hero-title {{ font-size: 2rem; }} }}
+
+/* 顧客專區：虛擬卡片與帳戶摘要 */
+.lc-cardviz {{ background: linear-gradient(135deg, {NAVY} 0%, #2A5A9B 100%); border-radius: 16px; padding: 20px 22px;
+    color: #fff; height: 100%; min-height: 170px; display: flex; flex-direction: column; justify-content: space-between;
+    box-shadow: 0 8px 22px rgba(20,40,75,.25); }}
+.lc-cardviz-top {{ display: flex; justify-content: space-between; align-items: center; }}
+.lc-chip {{ width: 38px; height: 28px; border-radius: 6px; background: linear-gradient(135deg, #E9CF8A, {GOLD}); }}
+.lc-cardviz-num {{ font-size: 1.2rem; letter-spacing: .18em; }}
+.lc-cardviz-bottom {{ display: flex; justify-content: space-between; font-size: .8rem; color: #D5DDEA;
+    text-transform: uppercase; letter-spacing: .08em; }}
+</style>
+""", unsafe_allow_html=True)
+
+
+def brand_bar(subtitle: str, note: str = "", button: str | None = None, key: str = "main") -> bool:
+    """頁面頂部的深藍品牌列；回傳右側按鈕是否被按下"""
+    clicked = False
+    with st.container(key=f"brandbar_{key}"):
+        left, right = st.columns([4, 1.3], vertical_alignment="center")
+        left.markdown(f'<div class="lc-brand">{logo_svg()}<div><div class="lc-name">LOGAN COX</div>'
+                      f'<div class="lc-sub">{subtitle}</div></div></div>', unsafe_allow_html=True)
+        with right:
+            if note:
+                st.markdown(f'<div class="lc-note">{note}</div>', unsafe_allow_html=True)
+            if button:
+                clicked = st.button(button, key=f"brandbtn_{key}", width="stretch")
+    return clicked
+
+
+def site_footer():
+    st.markdown(f'<div class="lc-footer"><div>© 2026 {BANK_NAME}. All rights reserved.</div>'
+                f'<div>Simulated banking system for a course project. Not a real financial institution; '
+                f'all customer and transaction data is simulated.</div></div>', unsafe_allow_html=True)
 
 
 # 欄位顯示名稱
@@ -148,7 +287,8 @@ def level_badge(level: str) -> str:
 def style_fig(fig, height=340):
     """統一所有圖表的外觀：白底、淡格線、精簡邊界"""
     fig.update_layout(template="plotly_white", height=height, margin=dict(l=10, r=10, t=10, b=10),
-                      font=dict(size=13), hoverlabel=dict(bgcolor="white", font_size=13), showlegend=False)
+                      font=dict(size=13, family="Inter, sans-serif", color=INK),
+                      hoverlabel=dict(bgcolor="white", font_size=13), showlegend=False, bargap=0.45)
     fig.update_xaxes(showgrid=False)
     fig.update_yaxes(gridcolor="#eeeeee")
     return fig
@@ -270,18 +410,14 @@ def get_credentials():
 # 2. 後台（風控人員工作台）
 # =========================================================
 def render_backend():
-    top_l, top_r = st.columns([5, 1])
-    with top_l:
-        st.title("Transaction Alert & Review Workbench")
-        st.caption(f"{BANK_NAME} Risk Management · Internal system · Machine-learning analysis of "
-                   f"{len(df):,} online transactions. Data source: Kaggle IEEE-CIS Fraud Detection.")
-    with top_r:
-        st.write("")
-        st.caption(f"Signed in as {st.session_state.user} · Open cases: {pending_count()}")
-        if st.button("Sign out", width="stretch"):
-            st.session_state.page = "front"
-            st.session_state.user = None
-            st.rerun()
+    if brand_bar("Risk Management · Internal", note=f"Signed in as {st.session_state.user} · Open cases: {pending_count()}",
+                 button="Sign out", key="staff"):
+        st.session_state.page = "front"
+        st.session_state.user = None
+        st.rerun()
+    st.markdown("## Transaction Alert & Review Workbench")
+    st.caption(f"Machine-learning analysis of {len(df):,} online transactions. "
+               "Data source: Kaggle IEEE-CIS Fraud Detection.")
 
     tab_overview, tab_search, tab_list, tab_model, tab_reports = st.tabs(
         ["Risk Overview", "Transaction Lookup", "High-Risk List", "Model", "Customer Reports"]
@@ -916,12 +1052,14 @@ def render_reports_tab():
 # 3. 後台登入頁
 # =========================================================
 def render_login():
+    if brand_bar("Risk Management · Internal", button="Back to customer site", key="stafflogin"):
+        st.session_state.page = "front"
+        st.rerun()
     _, mid, _ = st.columns([1, 1.2, 1])
-    with mid:
-        st.write("")
-        st.markdown("## Staff sign-in")
-        st.caption(f"{BANK_NAME} Risk Management. Authorized personnel only.")
-        with st.form("login_form"):
+    with mid, st.container(key="logincard"):
+        st.markdown('<div class="lc-login-title">Staff sign-in</div>'
+                    '<div class="lc-login-sub">Authorized risk management personnel only.</div>', unsafe_allow_html=True)
+        with st.form("login_form", border=False):
             username = st.text_input("Username")
             password = st.text_input("Password", type="password")
             submitted = st.form_submit_button("Sign in", type="primary", width="stretch")
@@ -933,9 +1071,6 @@ def render_login():
                 st.rerun()
             else:
                 st.error("Incorrect username or password. Please try again.")
-        if st.button("Back to customer site"):
-            st.session_state.page = "front"
-            st.rerun()
 
 
 # =========================================================
@@ -1018,49 +1153,70 @@ def device_label(v) -> str:
 # 4-1. 前台首頁（未登入）
 # ---------------------------------------------------------
 def render_customer_landing():
-    top_l, top_r = st.columns([5, 1])
-    with top_l:
-        st.title(f"{BANK_NAME} Online Banking")
-        st.caption("Personal Online Banking · Transaction Security Center")
-    with top_r:
-        st.write("")
-        if st.button("Staff portal", width="stretch"):
-            st.session_state.page = "login"
-            st.rerun()
+    if brand_bar("Personal Online Banking", button="Staff portal", key="landing"):
+        st.session_state.page = "login"
+        st.rerun()
 
-    left, right = st.columns([1, 1.3], gap="large")
-    with left, st.container(border=True):
-        st.markdown("#### Customer sign-in")
-        with st.form("customer_login"):
-            username = st.text_input("User ID")
-            password = st.text_input("Password", type="password")
-            submitted = st.form_submit_button("Sign in", type="primary", width="stretch")
-        if submitted:
-            accounts = get_customer_accounts()
-            if username in accounts and username in CUSTOMER_PROFILES and \
-                    hmac.compare_digest(password, str(accounts[username])):
-                st.session_state.customer = username
-                st.rerun()
-            else:
-                st.error("Incorrect user ID or password. Please try again.")
+    # ---- 主視覺：標語＋登入卡片 ----
+    with st.container(key="hero"):
+        left, right = st.columns([1.35, 1], gap="large", vertical_alignment="center")
+        left.markdown(f"""
+<div class="lc-hero-kicker">Transaction Security Center</div>
+<div class="lc-hero-title">Protecting every transaction, every day.</div>
+<div class="lc-hero-text">Every transaction on your {BANK_NAME} card is screened by our machine-learning fraud
+detection system. If something looks unusual, we ask you first, and our risk team reviews every report.</div>
+<div class="lc-hero-points">
+  <div><span class="lc-dot"></span>Real-time screening of online transactions</div>
+  <div><span class="lc-dot"></span>Confirm or report a transaction in one click</div>
+  <div><span class="lc-dot"></span>Track every case from report to resolution</div>
+</div>
+""", unsafe_allow_html=True)
+        with right, st.container(key="logincard"):
+            st.markdown('<div class="lc-login-title">Sign in to Online Banking</div>'
+                        '<div class="lc-login-sub">Use your User ID and password.</div>', unsafe_allow_html=True)
+            with st.form("customer_login", border=False):
+                username = st.text_input("User ID")
+                password = st.text_input("Password", type="password")
+                submitted = st.form_submit_button("Sign in", type="primary", width="stretch")
+            if submitted:
+                accounts = get_customer_accounts()
+                if username in accounts and username in CUSTOMER_PROFILES and \
+                        hmac.compare_digest(password, str(accounts[username])):
+                    st.session_state.customer = username
+                    st.rerun()
+                else:
+                    st.error("Incorrect user ID or password. Please try again.")
 
-    with right:
-        st.markdown("#### Transaction security services")
-        st.markdown("""
-**Suspicious transaction alerts**
-Every transaction is monitored by a machine-learning model, and you are notified to confirm any unusual activity.
+    # ---- 服務介紹 ----
+    services = [
+        ("bell", "Suspicious transaction alerts",
+         "Every transaction is screened by a machine-learning model. Unusual activity is sent to you for confirmation."),
+        ("shield", "Unauthorized transaction reporting",
+         "Found a charge you did not make? Report it online and our risk team will review it."),
+        ("scale", "Transaction disputes",
+         "Questions about an amount or a duplicate charge? Submit a dispute and track its progress."),
+        ("upload", "Statement risk check",
+         "Upload statements from other cards or platforms to check them for suspicious transactions."),
+    ]
+    cards = "".join(f'<div class="lc-card"><div class="lc-icon">{icon_svg(i)}</div>'
+                    f'<div class="lc-card-title">{t}</div><div class="lc-card-text">{d}</div></div>'
+                    for i, t, d in services)
+    st.markdown(f'<div class="lc-section-title">Transaction security services</div>'
+                f'<div class="lc-section-sub">Built into every {BANK_NAME} account at no extra cost.</div>'
+                f'<div class="lc-grid">{cards}</div>', unsafe_allow_html=True)
 
-**Unauthorized transaction reporting**
-If you find a transaction you did not authorize, report it online for review by our risk team.
-
-**Transaction disputes**
-Questions about an amount or a duplicate charge? Submit a dispute online and track its progress.
-
-**Statement risk check**
-Upload statements from other cards or platforms to check them for suspicious transactions.
-""")
-        st.caption("This site is a simulated system for a course project. All customer and transaction data is simulated "
-                   "and contains no real personal information.")
+    # ---- 運作流程 ----
+    steps = [
+        ("We monitor", "Our model scores every online transaction and flags the ones that look out of pattern."),
+        ("You confirm", "Flagged transactions appear in your account. Tell us whether you made them."),
+        ("We review", "Reported transactions go to our risk team. Follow each case until it is closed."),
+    ]
+    st.markdown('<div class="lc-section-title" style="margin-top:30px">How it works</div>'
+                '<div class="lc-steps">' + "".join(
+                    f'<div class="lc-step"><div class="lc-step-num">{n}</div><div class="lc-card-title">{t}</div>'
+                    f'<div class="lc-card-text">{d}</div></div>' for n, (t, d) in enumerate(steps, 1)) + '</div>',
+                unsafe_allow_html=True)
+    site_footer()
 
 
 # ---------------------------------------------------------
@@ -1072,17 +1228,25 @@ def render_customer_portal():
     txns = build_customer_txns(name)
     card_label = f"{p['card4'].upper()} {CARD6_LABEL.get(p['card6'], '')} •••• {p['last4']}"
 
-    top_l, top_r = st.columns([5, 1])
-    with top_l:
-        st.title(f"{BANK_NAME} Online Banking")
-        st.caption(f"Welcome, {name} · {card_label}")
-    with top_r:
-        st.write("")
-        if st.button("Sign out", width="stretch"):
-            st.session_state.customer = None
-            st.session_state.reporting = None
-            st.session_state.bill_result = None
-            st.rerun()
+    if brand_bar("Personal Online Banking", note=f"Welcome, {name}", button="Sign out", key="portal"):
+        st.session_state.customer = None
+        st.session_state.reporting = None
+        st.session_state.bill_result = None
+        st.rerun()
+
+    # ---- 帳戶摘要：虛擬卡片＋近 30 天統計 ----
+    flagged_all = txns[txns["level"] == HIGH]
+    card_col, s1, s2, s3 = st.columns([1.5, 1, 1, 1], vertical_alignment="center")
+    card_col.markdown(f"""
+<div class="lc-cardviz">
+  <div class="lc-cardviz-top"><span class="lc-chip"></span><span style="font-weight:700;letter-spacing:.1em">{p['card4'].upper()}</span></div>
+  <div class="lc-cardviz-num">•••• •••• •••• {p['last4']}</div>
+  <div class="lc-cardviz-bottom"><span>{name}</span><span>{CARD6_LABEL.get(p['card6'], '')}</span></div>
+</div>""", unsafe_allow_html=True)
+    s1.metric("Transactions (30 days)", f"{len(txns)}")
+    s2.metric("Total spend (30 days)", f"${txns['TransactionAmt'].sum():,.2f}")
+    s3.metric("Security alerts", f"{len(flagged_all)}")
+    st.write("")
 
     # 待確認：模型判定為高風險、且顧客尚未回覆的交易
     flagged = txns[txns["level"] == HIGH]
@@ -1208,6 +1372,8 @@ def render_customer_portal():
             else:
                 add_report(name, int(tid), f"Dispute: {dtype}", detail.strip(), contact.strip())
                 st.success("Your dispute has been received. Track its progress under Case Status.")
+
+    site_footer()
 
 
 # ---------------------------------------------------------
@@ -1339,6 +1505,8 @@ def render_front():
 # =========================================================
 # 5. 決定要顯示哪一頁（前台／登入頁／後台）
 # =========================================================
+inject_css()
+
 if "page" not in st.session_state:
     st.session_state.page = "front"
     st.session_state.user = None
