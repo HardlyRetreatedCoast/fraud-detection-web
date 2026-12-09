@@ -40,12 +40,33 @@ NOT_PROVIDED = "Not provided"             # 顧客沒有提供的欄位
 BLUE = "#257de0"
 SERIES_COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17"]
 
+# Product code 的顯示名稱
+# 原始資料的 ProductCD 是匿名代碼（W/C/R/H/S），以下名稱是依資料特徵推估的交易性質：
+#   W：固定價格點、多以 .95/.99 結尾、無裝置資訊 → 線上零售
+#   C：金額多為匯率換算後的三位小數、94% 無美國地區代碼、時區不同 → 跨境交易
+#   R/H/S：幾乎全為整數面額（$10/$25/$50/$100…）→ 儲值類，依面額大小區分
+PRODUCT_LABEL = {
+    "W": "Online retail purchase",
+    "C": "International purchase",
+    "R": "Prepaid / top-up – high value",
+    "H": "Prepaid / top-up – standard",
+    "S": "Prepaid / top-up – small",
+}
+PRODUCT_ORDER = ["W", "C", "R", "H", "S"]
+
+
+def product_label(code, with_code=False) -> str:
+    """把代碼換成名稱；後台加上原始代碼方便對照，例如 International purchase (C)"""
+    name = PRODUCT_LABEL.get(code, code)
+    return f"{name} ({code})" if with_code and code in PRODUCT_LABEL else name
+
+
 # 欄位顯示名稱
 COL_NAMES = {
     "TransactionID": "Transaction ID",
     "Date": "Est. Transaction Time",
     "TransactionAmt": "Amount (USD)",
-    "ProductCD": "Product Code",
+    "ProductCD": "Transaction Type",
     "card4": "Card Brand",
     "card6": "Card Type",
     "P_emaildomain": "Email Domain",
@@ -143,11 +164,40 @@ def high_rate_by(col: str, min_count: int = 1000, top: int | None = None):
     return g.head(top) if top else g
 
 
+@st.cache_data
+def product_profile() -> pd.DataFrame:
+    """各交易類型的資料特徵（用來說明名稱是怎麼推估的）"""
+    a = df["TransactionAmt"]
+    cents = (a * 100).round(6)
+    t = df.assign(
+        whole=(a.round(2) % 1 == 0),
+        gt2=(cents % 1).abs() > 1e-6,                       # 超過兩位小數 → 可能經過匯率換算
+        end95=(cents.round() % 100).isin([95, 99]),
+        has_dev=df["DeviceType"] != UNKNOWN,
+        no_region=df["addr1"].isna(),
+        credit=df["card6"] == "credit",
+        high=df["level"] == HIGH,
+    )
+    g = t.groupby("ProductCD").agg(
+        share=("TransactionID", "size"), median_amt=("TransactionAmt", "median"),
+        whole=("whole", "mean"), gt2=("gt2", "mean"), end95=("end95", "mean"), has_dev=("has_dev", "mean"),
+        no_region=("no_region", "mean"), credit=("credit", "mean"), high=("high", "mean"),
+    ).reindex([c for c in PRODUCT_ORDER if c in set(df["ProductCD"])])
+    g["share"] = g["share"] / len(df)
+    g.index = [product_label(c, with_code=True) for c in g.index]
+    return g.rename(columns={
+        "share": "Share of volume", "median_amt": "Median amount", "whole": "Whole-dollar amounts",
+        "gt2": "More than 2 decimals", "end95": "Ends in .95/.99", "has_dev": "Has device info",
+        "no_region": "No region code", "credit": "Credit card", "high": "High-risk rate",
+    })
+
+
 def show_table(data: pd.DataFrame):
     cols = ["TransactionID", "Date", "TransactionAmt", "ProductCD", "card4", "card6",
             "P_emaildomain", "DeviceType", "risk_score", "level"]
+    data = data[cols].assign(ProductCD=data["ProductCD"].map(lambda c: product_label(c, with_code=True)))
     st.dataframe(
-        data[cols].rename(columns=COL_NAMES), hide_index=True, width="stretch",
+        data.rename(columns=COL_NAMES), hide_index=True, width="stretch",
         column_config={
             "Est. Transaction Time": st.column_config.DatetimeColumn(format="YYYY-MM-DD HH:mm"),
             "Amount (USD)": st.column_config.NumberColumn(format="$%.2f"),
@@ -261,14 +311,15 @@ def render_backend():
 
         col_a, col_b = st.columns(2)
         with col_a:
-            st.subheader("High-risk rate by product code")
-            g = high_rate_by("ProductCD", min_count=1)
-            fig = px.bar(g, x="ProductCD", y="high_rate", custom_data=["n", "n_high"])
+            st.subheader("High-risk rate by transaction type")
+            g = high_rate_by("ProductCD", min_count=1).iloc[::-1]
+            g["type"] = g["ProductCD"].map(lambda c: product_label(c, with_code=True))
+            fig = px.bar(g, x="high_rate", y="type", orientation="h", custom_data=["n", "n_high"])
             fig.update_traces(marker_color=BLUE, marker_cornerradius=4,
-                              hovertemplate="Product %{x}<br>High-risk rate: %{y:.2%}<br>"
+                              hovertemplate="%{y}<br>High-risk rate: %{x:.2%}<br>"
                                             "%{customdata[1]:,} high-risk of %{customdata[0]:,}<extra></extra>")
-            fig.update_yaxes(tickformat=".0%", title=None)
-            fig.update_xaxes(title=None)
+            fig.update_xaxes(tickformat=".0%", title=None)
+            fig.update_yaxes(title=None)
             st.plotly_chart(style_fig(fig), width="stretch")
         with col_b:
             st.subheader("Email domains with the highest high-risk rate (top 10)")
@@ -281,6 +332,21 @@ def render_backend():
             fig.update_yaxes(title=None)
             st.plotly_chart(style_fig(fig), width="stretch")
             st.caption("Only domains with at least 1,000 transactions are shown, to avoid small-sample noise.")
+
+        with st.expander("How were the transaction types named?"):
+            st.markdown("The original data labels transaction types only with anonymized codes (W, C, R, H, S). "
+                        "The names on this site are **inferred from data patterns**, not provided by the data source:")
+            prof = product_profile()
+            pct = [c for c in prof.columns if c != "Median amount"]
+            st.dataframe(prof.style.format("{:.1%}", subset=pct).format("${:,.2f}", subset=["Median amount"]),
+                         width="stretch")
+            st.markdown("""
+- **International purchase (C)**: most amounts have more than two decimals (a sign of currency conversion), and almost
+  none have a U.S. region code.
+- **Online retail purchase (W)**: recurring fixed price points, many ending in .95/.99, and no device information.
+- **Prepaid / top-up (R, H, S)**: almost entirely whole-dollar denominations such as $10, $25, $50, $100;
+  split by typical amount into high value (R), standard (H), and small (S).
+""")
 
         with st.expander("How are risk levels defined?"):
             st.markdown(f"""
@@ -338,7 +404,7 @@ def render_backend():
                 info = {
                     "Est. transaction time": r["Date"].strftime("%Y-%m-%d %H:%M"),
                     "Amount (USD)": f"${r['TransactionAmt']:,.2f}",
-                    "Product code": r["ProductCD"],
+                    "Transaction type": product_label(r["ProductCD"], with_code=True),
                     "Card": f"{r['card4']} / {r['card6']}",
                     "Email domain": r["P_emaildomain"],
                     "Region code": UNKNOWN if pd.isna(r["addr1"]) else str(int(r["addr1"])),
@@ -350,7 +416,7 @@ def render_backend():
                 dom_rate = (df.loc[df["P_emaildomain"] == r["P_emaildomain"], "level"] == HIGH).mean()
                 st.markdown("#### Compared with similar transactions")
                 st.markdown(
-                    f"- The median amount for product **{r['ProductCD']}** is **${median_amt:,.2f}**; "
+                    f"- The median amount for **{product_label(r['ProductCD'])}** transactions is **${median_amt:,.2f}**; "
                     f"this transaction is **{r['TransactionAmt'] / median_amt:.1f}×** that amount.\n"
                     f"- **{dom_rate:.1%}** of transactions from **{r['P_emaildomain']}** are high-risk "
                     f"(overall average {(df['level'] == HIGH).mean():.1%})."
@@ -361,7 +427,8 @@ def render_backend():
         st.subheader("Filter transactions")
         f1, f2, f3 = st.columns(3)
         levels = f1.multiselect("Risk level", [HIGH, MEDIUM, LOW], default=[HIGH])
-        prods = f2.multiselect("Product code", sorted(df["ProductCD"].unique()))
+        prods = f2.multiselect("Transaction type", [c for c in PRODUCT_ORDER if c in set(df["ProductCD"])],
+                               format_func=lambda c: product_label(c, with_code=True))
         cards = f3.multiselect("Card brand", sorted(df["card4"].unique()))
         amt_max = float(np.ceil(df["TransactionAmt"].max()))
         amt_range = st.slider("Amount range (USD)", 0.0, amt_max, (0.0, amt_max), step=1.0)
@@ -446,11 +513,11 @@ KNN_K = 50
 KNN_KEYS = ["ProductCD", "card4", "card6", "P_emaildomain", "DeviceType", "addr1"]
 KNN_LEVELS = [KNN_KEYS[:n] for n in (6, 5, 4, 3, 1, 0)]
 KNN_LEVEL_DESC = {
-    6: "Product, card brand, card type, email, device, region",
-    5: "Product, card brand, card type, email, device",
-    4: "Product, card brand, card type, email",
-    3: "Product, card brand, card type",
-    1: "Product only",
+    6: "Type, card brand, card type, email, device, region",
+    5: "Type, card brand, card type, email, device",
+    4: "Type, card brand, card type, email",
+    3: "Type, card brand, card type",
+    1: "Transaction type only",
     0: "Amount only",
 }
 
@@ -541,7 +608,7 @@ def knn_calibration(n: int = 20000):
 # ---- 上傳檔案的欄位與數值整理（英文、Kaggle 原始欄位、中文欄位都認得）----
 COLUMN_ALIASES = {
     "TransactionAmt": ["transactionamt", "amount", "金額", "交易金額"],
-    "ProductCD": ["productcd", "productcode", "product", "產品類別", "產品代碼"],
+    "ProductCD": ["productcd", "transactiontype", "type", "productcode", "product", "交易類型", "產品類別", "產品代碼"],
     "card4": ["card4", "cardbrand", "卡片品牌", "卡別"],
     "card6": ["card6", "cardtype", "卡片種類", "卡種"],
     "P_emaildomain": ["p_emaildomain", "emaildomain", "email", "email網域", "電子郵件網域"],
@@ -550,7 +617,7 @@ COLUMN_ALIASES = {
     "TransactionID": ["transactionid", "交易編號"],
     "TxnTime": ["transactiontime", "date", "time", "交易時間", "日期", "交易日期"],
 }
-COLUMN_LABEL = {"TransactionAmt": "Amount", "ProductCD": "Product Code", "card4": "Card Brand", "card6": "Card Type",
+COLUMN_LABEL = {"TransactionAmt": "Amount", "ProductCD": "Transaction Type", "card4": "Card Brand", "card6": "Card Type",
                 "P_emaildomain": "Email Domain", "addr1": "Region Code", "DeviceType": "Device Type",
                 "TransactionID": "Transaction ID", "TxnTime": "Transaction Time"}
 CARD6_IN = {"credit": "credit", "credit card": "credit", "debit": "debit", "debit card": "debit",
@@ -558,6 +625,19 @@ CARD6_IN = {"credit": "credit", "credit card": "credit", "debit": "debit", "debi
 DEVICE_IN = {"desktop": "desktop", "computer": "desktop", "mobile": "mobile", "phone": "mobile",
              "電腦": "desktop", "桌機": "desktop", "手機": "mobile"}
 CARD6_LABEL = {"debit": "Debit", "credit": "Credit"}
+
+
+PRODUCT_IN = {name.lower(): code for code, name in PRODUCT_LABEL.items()}
+
+
+def product_code_in(v) -> str:
+    """上傳的交易類型可以填名稱（International purchase）或原始代碼（C）"""
+    t = str(v).strip()
+    t_norm = t.lower().replace("-", "–")
+    for name, code in PRODUCT_IN.items():
+        if t_norm == name or t.lower() == name.replace("–", "-"):
+            return code
+    return t.upper()
 
 
 def read_bill_file(uploaded) -> pd.DataFrame:
@@ -591,7 +671,7 @@ def normalize_bill(raw: pd.DataFrame):
 
     out["TransactionAmt"] = (pd.to_numeric(raw[found["TransactionAmt"]], errors="coerce")
                              if "TransactionAmt" in found else np.nan)
-    out["ProductCD"] = clean("ProductCD", lambda v: str(v).strip().upper())
+    out["ProductCD"] = clean("ProductCD", product_code_in)
     out["card4"] = clean("card4", lambda v: "american express" if str(v).strip().lower() in ("amex", "american express")
                          else str(v).strip().lower())
     out["card6"] = clean("card6", lambda v: CARD6_IN.get(str(v).strip().lower(), str(v).strip().lower()))
@@ -626,7 +706,7 @@ def score_bill(bill: pd.DataFrame) -> pd.DataFrame:
             "Transaction Time": v(r["TxnTime"], ""),
             "Transaction ID": v(r["TxnID"], ""),
             "Amount (USD)": float(r["TransactionAmt"]),
-            "Product Code": v(r["ProductCD"], NOT_PROVIDED),
+            "Transaction Type": product_label(v(r["ProductCD"], NOT_PROVIDED)),
             "Card": f"{v(r['card4'], NOT_PROVIDED)} / {CARD6_LABEL.get(v(r['card6']), v(r['card6'], NOT_PROVIDED))}",
             "Email Domain": v(r["P_emaildomain"], NOT_PROVIDED),
             "Device": v(r["DeviceType"], NOT_PROVIDED),
@@ -641,8 +721,8 @@ def score_bill(bill: pd.DataFrame) -> pd.DataFrame:
 def bill_template() -> bytes:
     t = pd.DataFrame({
         "Transaction Time": ["2026-12-01 10:15", "2026-12-03 21:40", "2026-12-05 02:13"],
-        "Amount": [35.5, 120.0, 980.0],
-        "Product Code": ["W", "W", "C"],
+        "Amount": [35.5, 50.0, 980.0],
+        "Transaction Type": ["Online retail purchase", "Prepaid / top-up – standard", "International purchase"],
         "Card Brand": ["visa", "mastercard", "visa"],
         "Card Type": ["Debit", "Credit", "Credit"],
         "Email Domain": ["gmail.com", "yahoo.com", "anonymous.com"],
@@ -666,7 +746,7 @@ def sample_bill() -> pd.DataFrame:
         "Transaction Time": [(today - pd.Timedelta(days=int(d)) + (t - t.normalize())).strftime("%Y-%m-%d %H:%M")
                              for d, t in zip(days, pick["Date"])],
         "Amount": pick["TransactionAmt"].round(2).to_numpy(),
-        "Product Code": pick["ProductCD"].to_numpy(),
+        "Transaction Type": pick["ProductCD"].map(product_label).to_numpy(),
         "Card Brand": pick["card4"].replace(UNKNOWN, "").to_numpy(),
         "Card Type": pick["card6"].map(CARD6_LABEL).fillna("").to_numpy(),
         "Email Domain": pick["P_emaildomain"].replace(UNKNOWN, "").to_numpy(),
@@ -683,7 +763,7 @@ def render_knn_check():
     st.markdown(f"""
 Statements uploaded by customers are not in the bank's records, so no model score is available for them.
 The system estimates risk with **k-nearest neighbors (kNN)**: among {len(df):,} scored transactions, it finds the
-**{KNN_K} most similar** and uses their average risk score. Matching first requires the same product, card, email,
+**{KNN_K} most similar** and uses their average risk score. Matching first requires the same transaction type, card, email,
 device, and region, then picks the closest amounts; if too few matches exist, conditions are relaxed step by step.
 """)
     with st.spinner("Calculating…"):
@@ -1028,6 +1108,7 @@ def render_customer_portal():
                 with info:
                     st.markdown(f"**Suspicious transaction alert** · Transaction ID {tid}")
                     st.markdown(
+                        f"Type: {product_label(t['ProductCD'])}  \n"
                         f"Time: {fmt_time(t['DisplayTime'])} · Amount: **USD {t['TransactionAmt']:,.2f}**  \n"
                         f"Card: {card_label} · Device: {device_label(t['DeviceType'])}"
                     )
@@ -1080,7 +1161,7 @@ def render_customer_portal():
             "Transaction Time": txns["DisplayTime"].map(fmt_time),
             "Transaction ID": txns["TransactionID"].astype(int),
             "Amount (USD)": txns["TransactionAmt"],
-            "Product Code": txns["ProductCD"],
+            "Transaction Type": txns["ProductCD"].map(product_label),
             "Device": txns["DeviceType"].map(device_label),
             "Status": txns.apply(status_of, axis=1),
         })
@@ -1169,7 +1250,8 @@ def render_bill_check(name: str):
         with st.form("manual_bill"):
             c1, c2, c3 = st.columns(3)
             amt = c1.number_input("Amount (USD)", min_value=0.01, value=50.0, step=10.0)
-            prod = c2.selectbox("Product code", sorted(df["ProductCD"].unique()))
+            prod = c2.selectbox("Transaction type", [c for c in PRODUCT_ORDER if c in set(df["ProductCD"])],
+                                format_func=product_label)
             card4 = c3.selectbox("Card brand", ["visa", "mastercard", "american express", "discover"])
             c4, c5, c6 = st.columns(3)
             card6 = c4.selectbox("Card type", ["Credit", "Debit"])
