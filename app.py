@@ -90,14 +90,14 @@ def icon_svg(name: str, size: int = 22, color: str = NAVY) -> str:
             f'<path d="{ICONS[name]}"/></svg>')
 
 
-def logo_svg(size: int = 44) -> str:
-    """LC 字母標誌：深藍底、金色邊框與襯線字母"""
+LOGO_PATH = "M24 4.2 L4.2 24 L24 43.8 L39.84 27.96 L24 12.12 L12.12 24 L24 35.88 L31.92 27.96 L27.96 24"
+
+
+def logo_svg(size: int = 44, color: str = GOLD) -> str:
+    """Logan Cox 標誌：旋轉 45° 的方形螺旋（與總行招牌上的標誌一致）"""
     return (f'<svg width="{size}" height="{size}" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg" '
-            f'role="img" aria-label="{BANK_NAME} logo">'
-            f'<rect x="2" y="2" width="44" height="44" rx="10" fill="{NAVY}" stroke="{GOLD}" stroke-width="2"/>'
-            f'<text x="24" y="30" text-anchor="middle" font-family="Georgia, \'Source Serif 4\', serif" '
-            f'font-size="19" font-weight="700" fill="{GOLD}" letter-spacing="0.5">LC</text>'
-            f'<line x1="15" y1="35.5" x2="33" y2="35.5" stroke="{GOLD}" stroke-width="1.4"/></svg>')
+            f'role="img" aria-label="{BANK_NAME} logo"><path d="{LOGO_PATH}" fill="none" stroke="{color}" '
+            f'stroke-width="3.2" stroke-linejoin="miter" stroke-linecap="square"/></svg>')
 
 
 def inject_css():
@@ -127,9 +127,11 @@ def inject_css():
 [class*="st-key-brandbar"] button:hover {{ border-color: {GOLD}; }}
 [class*="st-key-brandbar"] button:hover p {{ color: {GOLD}; }}
 .lc-brand {{ display: flex; align-items: center; gap: 14px; }}
-.lc-name {{ font-family: 'Source Serif 4', Georgia, serif; color: #fff; font-size: 1.45rem; font-weight: 700;
-    letter-spacing: .14em; line-height: 1.1; }}
-.lc-sub {{ color: #C9D3E3; font-size: .82rem; letter-spacing: .06em; text-transform: uppercase; margin-top: 2px; }}
+.lc-name {{ font-family: 'Source Serif 4', Georgia, serif; color: #fff; font-size: 1.6rem; font-weight: 700;
+    letter-spacing: .02em; line-height: 1; }}
+.lc-bank {{ color: {GOLD}; font-size: .68rem; font-weight: 600; letter-spacing: .42em; margin-top: 5px; }}
+.lc-context {{ color: #C9D3E3; font-size: .78rem; letter-spacing: .08em; text-transform: uppercase;
+    border-left: 1px solid rgba(255,255,255,.3); padding-left: 14px; margin-left: 6px; }}
 .lc-note {{ color: #C9D3E3; font-size: .8rem; text-align: right; margin-bottom: 6px; }}
 
 /* 前台首頁：主視覺區 */
@@ -187,17 +189,23 @@ def background_uri():
     return "data:image/jpeg;base64," + base64.b64encode(p.read_bytes()).decode() if p.exists() else None
 
 
-def photo_hero_css():
-    """登入頁的主視覺：總行照片當背景（建築在左下，登入框放右側天空處）"""
+def page_background_css():
+    """登入前的頁面：總行照片當整頁固定背景，捲動時背景不動；登入後的頁面不呼叫這個函式"""
     uri = background_uri()
-    bg = (f"url('{uri}') left bottom / cover no-repeat" if uri
-          else f"linear-gradient(135deg, {NAVY} 0%, {NAVY_2} 70%, #24508C 100%)")   # 沒有圖片時的備用樣式
+    page_bg = (f"[data-testid='stApp'] {{ background: url('{uri}') left bottom / cover no-repeat fixed; }}"
+               if uri else "")
+    hero_bg = "transparent" if uri else f"linear-gradient(135deg, {NAVY} 0%, {NAVY_2} 70%, #24508C 100%)"
     st.markdown(f"""<style>
-[class*="st-key-photohero"] {{ background: {bg}; background-color: #8DBBEA; border-radius: 18px;
-    padding: 40px 44px; margin: 6px 0 26px 0; min-height: 540px; }}
+{page_bg}
+[class*="st-key-photohero"] {{ background: {hero_bg}; border-radius: 18px; padding: 28px 8px;
+    margin: 6px 0 18px 0; min-height: 66vh; }}
 .lc-photo-kicker {{ color: {NAVY_2}; font-size: .8rem; font-weight: 700; letter-spacing: .16em; text-transform: uppercase; }}
 .lc-photo-title {{ font-family: 'Source Serif 4', Georgia, serif; color: {NAVY}; font-size: 2.15rem; font-weight: 700;
-    line-height: 1.15; margin: 8px 0 18px 0; text-shadow: 0 1px 12px rgba(255,255,255,.45); }}
+    line-height: 1.15; margin: 8px 0 18px 0; text-shadow: 0 1px 14px rgba(255,255,255,.55); }}
+/* 往下捲時，內容放在半透明白色面板上，背景照片在後面不動 */
+.st-key-contentpanel {{ background: rgba(255,255,255,.94); border-radius: 18px; padding: 30px 34px 10px 34px;
+    box-shadow: 0 10px 40px rgba(10,25,50,.18); backdrop-filter: blur(6px); margin-bottom: 30px; }}
+.st-key-contentpanel .lc-footer {{ margin-top: 26px; }}
 </style>""", unsafe_allow_html=True)
 
 
@@ -206,8 +214,9 @@ def brand_bar(subtitle: str, note: str = "", button: str | None = None, key: str
     clicked = False
     with st.container(key=f"brandbar_{key}"):
         left, right = st.columns([4, 1.3], vertical_alignment="center")
-        left.markdown(f'<div class="lc-brand">{logo_svg()}<div><div class="lc-name">LOGAN COX</div>'
-                      f'<div class="lc-sub">{subtitle}</div></div></div>', unsafe_allow_html=True)
+        left.markdown(f'<div class="lc-brand">{logo_svg(42)}<div><div class="lc-name">Logan Cox</div>'
+                      f'<div class="lc-bank">BANK</div></div><div class="lc-context">{subtitle}</div></div>',
+                      unsafe_allow_html=True)
         with right:
             if note:
                 st.markdown(f'<div class="lc-note">{note}</div>', unsafe_allow_html=True)
@@ -1077,7 +1086,7 @@ def render_login():
     if brand_bar("Risk Management · Internal", button="Back to customer site", key="stafflogin"):
         st.session_state.page = "front"
         st.rerun()
-    photo_hero_css()
+    page_background_css()
     with st.container(key="photohero_staff"):
         _, right = st.columns([1.25, 1], gap="large")
         with right:
@@ -1189,8 +1198,8 @@ def render_customer_landing():
         st.session_state.page = "login"
         st.rerun()
 
-    # ---- 主視覺：總行照片背景，標語與登入框放在右側 ----
-    photo_hero_css()
+    # ---- 主視覺：總行照片為整頁背景，標語與登入框放在右側 ----
+    page_background_css()
     with st.container(key="photohero"):
         _, right = st.columns([1.25, 1], gap="large")
         with right:
@@ -1213,6 +1222,12 @@ def render_customer_landing():
                     else:
                         st.error("Incorrect user ID or password. Please try again.")
 
+    panel = st.container(key="contentpanel")
+    with panel:
+        render_landing_content()
+
+
+def render_landing_content():
     st.markdown(f'<div class="lc-section-sub" style="font-size:1.05rem;max-width:52rem">Every transaction on your '
                 f'{BANK_NAME} card is screened by our machine-learning fraud detection system. If something looks '
                 f'unusual, we ask you first, and our risk team reviews every report.</div>', unsafe_allow_html=True)
