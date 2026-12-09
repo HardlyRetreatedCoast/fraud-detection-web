@@ -129,9 +129,7 @@ def inject_css():
 .lc-brand {{ display: flex; align-items: center; gap: 14px; }}
 .lc-name {{ font-family: 'Source Serif 4', Georgia, serif; color: #fff; font-size: 1.6rem; font-weight: 700;
     letter-spacing: .02em; line-height: 1; }}
-.lc-bank {{ color: {GOLD}; font-size: .68rem; font-weight: 600; letter-spacing: .42em; margin-top: 5px; }}
-.lc-context {{ color: #C9D3E3; font-size: .78rem; letter-spacing: .08em; text-transform: uppercase;
-    border-left: 1px solid rgba(255,255,255,.3); padding-left: 14px; margin-left: 6px; }}
+.lc-context {{ color: #C9D3E3; font-size: .8rem; letter-spacing: .1em; text-transform: uppercase; text-align: center; }}
 .lc-note {{ color: #C9D3E3; font-size: .8rem; text-align: right; margin-bottom: 6px; }}
 
 /* 前台首頁：主視覺區 */
@@ -213,10 +211,11 @@ def brand_bar(subtitle: str, note: str = "", button: str | None = None, key: str
     """頁面頂部的深藍品牌列；回傳右側按鈕是否被按下"""
     clicked = False
     with st.container(key=f"brandbar_{key}"):
-        left, right = st.columns([4, 1.3], vertical_alignment="center")
-        left.markdown(f'<div class="lc-brand">{logo_svg(42)}<div><div class="lc-name">Logan Cox</div>'
-                      f'<div class="lc-bank">BANK</div></div><div class="lc-context">{subtitle}</div></div>',
+        # 左：Logo＋名稱　中：所在區域（置中）　右：按鈕；左右欄寬度相同，中間文字才會在正中央
+        left, mid, right = st.columns([1.3, 2, 1.3], vertical_alignment="center")
+        left.markdown(f'<div class="lc-brand">{logo_svg(38)}<div class="lc-name">{BANK_NAME}</div></div>',
                       unsafe_allow_html=True)
+        mid.markdown(f'<div class="lc-context">{subtitle}</div>', unsafe_allow_html=True)
         with right:
             if note:
                 st.markdown(f'<div class="lc-note">{note}</div>', unsafe_allow_html=True)
