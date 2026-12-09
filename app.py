@@ -1,10 +1,11 @@
 # =========================================================
-# 交易預警與覆核平台  (Streamlit 網站主程式)
-# 前台：顧客服務中心　後台：風控人員工作台（需登入）
+# Transaction Alert & Review Platform  (Streamlit 網站主程式)
+# 前台：顧客網路銀行　後台：風控人員工作台（需登入）
 # 資料來源：Kaggle IEEE-CIS Fraud Detection
 # 模型：XGBoost + CatBoost + LightGBM 三模型 Rank 融合
 # ---------------------------------------------------------
 # 本機執行方式：在終端機輸入  streamlit run app.py
+# 網站介面全部為英文；程式註解保留中文，方便組員閱讀。
 # =========================================================
 
 import hmac
@@ -22,35 +23,37 @@ import streamlit as st
 # ---------------------------------------------------------
 # 0. 基本設定
 # ---------------------------------------------------------
-st.set_page_config(page_title="交易預警與覆核平台", layout="wide")
+st.set_page_config(page_title="Transaction Alert & Review Platform", layout="wide")
 
-BANK_NAME = "模擬銀行"                      # 想換銀行名稱，改這裡就好
+BANK_NAME = "Demo Bank"                   # 想換銀行名稱，改這裡就好
+TIMEZONE = ZoneInfo("Asia/Taipei")
 
 DATA_DIR = Path(__file__).parent          # 資料檔和 app.py 放在同一個資料夾
 START_DATE = pd.Timestamp("2017-11-30")   # TransactionDT 的推估起點（與模型程式相同）
 
-# 圖表配色（主色藍；風險等級用固定的狀態色，並一律搭配圖示與文字）
-BLUE = "#257de0"
-LEVEL_STYLE = {
-    "高風險": {"color": "#dc3c3d"},
-    "中風險": {"color": "#f18a59"},
-    "低風險": {"color": "#0aac23"},
-}
+# 風險等級（系統內部與畫面都用這三個英文值）
+HIGH, MEDIUM, LOW = "High", "Medium", "Low"
+LEVEL_COLOR = {HIGH: "#dc3c3d", MEDIUM: "#f18a59", LOW: "#0aac23"}
+UNKNOWN = "Unknown"                       # 原始資料的缺值
+NOT_PROVIDED = "Not provided"             # 顧客沒有提供的欄位
 
-# 欄位中文名稱（顯示用）
+BLUE = "#257de0"
+SERIES_COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17"]
+
+# 欄位顯示名稱
 COL_NAMES = {
-    "TransactionID": "交易編號",
-    "Date": "推估交易時間",
-    "TransactionAmt": "金額 (USD)",
-    "ProductCD": "產品類別",
-    "card4": "卡片品牌",
-    "card6": "卡片種類",
-    "P_emaildomain": "Email 網域",
-    "addr1": "地區代碼",
-    "DeviceType": "裝置類型",
-    "DeviceInfo": "裝置資訊",
-    "risk_score": "風險分數",
-    "level": "風險等級",
+    "TransactionID": "Transaction ID",
+    "Date": "Est. Transaction Time",
+    "TransactionAmt": "Amount (USD)",
+    "ProductCD": "Product Code",
+    "card4": "Card Brand",
+    "card6": "Card Type",
+    "P_emaildomain": "Email Domain",
+    "addr1": "Region Code",
+    "DeviceType": "Device Type",
+    "DeviceInfo": "Device Info",
+    "risk_score": "Risk Score",
+    "level": "Risk Level",
 }
 
 
@@ -66,128 +69,108 @@ def load_metrics():
 @st.cache_data
 def load_data(fraud_rate: float):
     df = pd.read_parquet(DATA_DIR / "web_data.parquet")
-
-    # 秒數 → 推估日期
-    df["Date"] = START_DATE + pd.to_timedelta(df["TransactionDT"], unit="s")
-
-    # 缺值補上「未知」，表格與圖表比較好讀
+    df["Date"] = START_DATE + pd.to_timedelta(df["TransactionDT"], unit="s")   # 秒數 → 推估日期
     for col in ["card4", "card6", "P_emaildomain", "DeviceType", "DeviceInfo"]:
-        df[col] = df[col].fillna("未知")
+        df[col] = df[col].fillna(UNKNOWN)
 
     # 風險分數是「排名」不是機率 → 用百分位切等級
-    #   高風險：分數最高的那一群，比例 = 訓練資料的詐欺率（約 3.5%）
-    #   中風險：接下來到前 10%
+    #   High：分數最高的那一群，比例 = 訓練資料的詐欺率（約 3.5%）
+    #   Medium：接下來到前 10%
     high_cut = df["risk_score"].quantile(1 - fraud_rate)
     mid_cut = df["risk_score"].quantile(0.90)
-    df["level"] = np.select(
-        [df["risk_score"] >= high_cut, df["risk_score"] >= mid_cut],
-        ["高風險", "中風險"],
-        default="低風險",
-    )
-    # 百分位：這筆交易比多少 % 的交易更可疑
-    df["percentile"] = df["risk_score"].rank(pct=True) * 100
+    df["level"] = np.select([df["risk_score"] >= high_cut, df["risk_score"] >= mid_cut],
+                            [HIGH, MEDIUM], default=LOW)
+    df["percentile"] = df["risk_score"].rank(pct=True) * 100   # 比多少 % 的交易更可疑
     return df, high_cut, mid_cut
 
 
 metrics = load_metrics()
+df, HIGH_CUT, MID_CUT = load_data(metrics["fraud_rate"])
 
 # ---------------------------------------------------------
 # 訓練過程紀錄（數字抄自 Kaggle 筆記本的訓練輸出）
 # ---------------------------------------------------------
 FOLD_AUC = pd.DataFrame({
-    "折": [f"第 {i} 折" for i in range(1, 7)],
+    "Fold": [f"Fold {i}" for i in range(1, 7)],
     "XGBoost":  [0.92605, 0.96232, 0.96186, 0.95355, 0.96663, 0.96925],
     "CatBoost": [0.92627, 0.94959, 0.94893, 0.93052, 0.95695, 0.95487],
     "LightGBM": [0.92836, 0.96346, 0.96357, 0.95252, 0.97064, 0.97024],
 })
 # CatBoost 每 500 次迭代的驗證 AUC（第 4、5 折提早停止，所以點比較少）
 CAT_CURVE = {
-    "第 1 折": [0.90172, 0.91358, 0.91878, 0.92149, 0.92383, 0.92513, 0.92622],
-    "第 2 折": [0.91979, 0.93314, 0.93976, 0.94397, 0.94602, 0.94833, 0.94958],
-    "第 3 折": [0.92188, 0.93260, 0.93892, 0.94290, 0.94548, 0.94726, 0.94891],
-    "第 4 折": [0.91292, 0.92427, 0.92858],
-    "第 5 折": [0.93113, 0.94274, 0.94942, 0.95279, 0.95492, 0.95670],
-    "第 6 折": [0.92111, 0.93705, 0.94357, 0.94776, 0.95126, 0.95329, 0.95487],
+    "Fold 1": [0.90172, 0.91358, 0.91878, 0.92149, 0.92383, 0.92513, 0.92622],
+    "Fold 2": [0.91979, 0.93314, 0.93976, 0.94397, 0.94602, 0.94833, 0.94958],
+    "Fold 3": [0.92188, 0.93260, 0.93892, 0.94290, 0.94548, 0.94726, 0.94891],
+    "Fold 4": [0.91292, 0.92427, 0.92858],
+    "Fold 5": [0.93113, 0.94274, 0.94942, 0.95279, 0.95492, 0.95670],
+    "Fold 6": [0.92111, 0.93705, 0.94357, 0.94776, 0.95126, 0.95329, 0.95487],
 }
 CAT_ITERS = [500, 1000, 1500, 2000, 2500, 3000, 3500]
 CAT_MAX_ITER = 3500
 BEST_ITER = pd.DataFrame({
-    "折": [f"第 {i} 折" for i in range(1, 7)],
-    "XGBoost 最佳迭代": [488, 615, 799, 518, 603, 775],
-    "CatBoost 最佳迭代": [3478, 3494, 3496, 1800, 3104, 3496],
+    "Fold": [f"Fold {i}" for i in range(1, 7)],
+    "XGBoost best iteration": [488, 615, 799, 518, 603, 775],
+    "CatBoost best iteration": [3478, 3494, 3496, 1800, 3104, 3496],
 })
 BLEND_WEIGHTS = {"XGBoost": 0.45, "CatBoost": 0.30, "LightGBM": 0.25}
-SERIES_COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17"]
-df, HIGH_CUT, MID_CUT = load_data(metrics["fraud_rate"])
 
 
 # ---------------------------------------------------------
 # 小工具函式
 # ---------------------------------------------------------
 def level_badge(level: str) -> str:
-    """回傳帶顏色、圖示、文字的風險等級標籤（HTML）"""
-    s = LEVEL_STYLE[level]
-    return (
-        f"<span style='background:{s['color']};color:white;padding:4px 12px;"
-        f"border-radius:999px;font-weight:600'>{level}</span>"
-    )
+    """回傳帶顏色與文字的風險等級標籤（HTML）"""
+    return (f"<span style='background:{LEVEL_COLOR[level]};color:white;padding:4px 12px;"
+            f"border-radius:999px;font-weight:600'>{level} risk</span>")
 
 
 def style_fig(fig, height=340):
     """統一所有圖表的外觀：白底、淡格線、精簡邊界"""
-    fig.update_layout(
-        template="plotly_white",
-        height=height,
-        margin=dict(l=10, r=10, t=10, b=10),
-        font=dict(size=13),
-        hoverlabel=dict(bgcolor="white", font_size=13),
-        showlegend=False,
-    )
+    fig.update_layout(template="plotly_white", height=height, margin=dict(l=10, r=10, t=10, b=10),
+                      font=dict(size=13), hoverlabel=dict(bgcolor="white", font_size=13), showlegend=False)
     fig.update_xaxes(showgrid=False)
     fig.update_yaxes(gridcolor="#eeeeee")
     return fig
 
 
 def high_rate_by(col: str, min_count: int = 1000, top: int | None = None):
-    """計算某個欄位每個類別的「高風險比例」"""
-    g = (
-        df.groupby(col)
-        .agg(交易數=("TransactionID", "size"), 高風險數=("level", lambda s: (s == "高風險").sum()))
-        .query("交易數 >= @min_count")
-        .reset_index()
-    )
-    g["高風險比例"] = g["高風險數"] / g["交易數"]
-    g = g.sort_values("高風險比例", ascending=False)
+    """計算某個欄位每個類別的高風險比例"""
+    g = (df.assign(is_high=df["level"] == HIGH)
+         .groupby(col).agg(n=("TransactionID", "size"), n_high=("is_high", "sum"))
+         .query("n >= @min_count").reset_index())
+    g["high_rate"] = g["n_high"] / g["n"]
+    g = g.sort_values("high_rate", ascending=False)
     return g.head(top) if top else g
 
 
 def show_table(data: pd.DataFrame):
-    """把欄位換成中文名稱後顯示表格"""
     cols = ["TransactionID", "Date", "TransactionAmt", "ProductCD", "card4", "card6",
             "P_emaildomain", "DeviceType", "risk_score", "level"]
     st.dataframe(
-        data[cols].rename(columns=COL_NAMES),
-        hide_index=True,
-        width="stretch",
+        data[cols].rename(columns=COL_NAMES), hide_index=True, width="stretch",
         column_config={
-            "推估交易時間": st.column_config.DatetimeColumn(format="YYYY-MM-DD HH:mm"),
-            "金額 (USD)": st.column_config.NumberColumn(format="$%.2f"),
-            "風險分數": st.column_config.ProgressColumn(format="%.3f", min_value=0, max_value=1),
+            "Est. Transaction Time": st.column_config.DatetimeColumn(format="YYYY-MM-DD HH:mm"),
+            "Amount (USD)": st.column_config.NumberColumn(format="$%.2f"),
+            "Risk Score": st.column_config.ProgressColumn(format="%.3f", min_value=0, max_value=1),
         },
     )
 
 
+def now_str() -> str:
+    return datetime.now(TIMEZONE).strftime("%Y-%m-%d %H:%M")
+
+
 # =========================================================
-# 共用：顧客回報的存放區
+# 共用：顧客回報（案件）的存放區
 # ---------------------------------------------------------
-# @st.cache_resource 讓這個清單「所有人共用」：
-#   顧客在前台送出 → 員工在後台就看得到。
+# @st.cache_resource 讓這個清單「所有人共用」：顧客在前台送出 → 員工在後台就看得到。
 # 注意：資料存在網站記憶體裡，網站休眠或重新部署後會清空（Demo 用途足夠）。
 # =========================================================
-REPORT_STATUS = ["待覆核", "覆核中", "已確認詐欺", "已確認正常"]
-KIND_NOT_ME = "非本人交易申報"
-KIND_IS_ME = "本人交易確認"
-DISPUTE_TYPES = ["金額有誤", "重複扣款", "未收到商品或服務", "其他"]
+ST_PENDING, ST_REVIEW, ST_FRAUD, ST_LEGIT = "Pending review", "Under review", "Confirmed fraud", "Confirmed legitimate"
+REPORT_STATUS = [ST_PENDING, ST_REVIEW, ST_FRAUD, ST_LEGIT]
+KIND_NOT_ME = "Unauthorized transaction report"
+KIND_IS_ME = "Cardholder confirmation"
+DISPUTE_TYPES = ["Incorrect amount", "Duplicate charge", "Goods or services not received", "Other"]
 
 
 @st.cache_resource
@@ -195,37 +178,36 @@ def get_report_store():
     return []          # 每一筆回報是一個 dict
 
 
-def add_report(customer: str, txn_id: int, kind: str, detail: str, contact: str,
-               status: str = "待覆核", handler: str = ""):
-    """新增一筆顧客回報（前台會呼叫這個函式）"""
+def add_report(customer: str, txn_id, kind: str, detail: str, contact: str,
+               status: str = ST_PENDING, handler: str = "", amount=None, level=None):
+    """新增一筆顧客回報。txn_id：本行交易編號（整數）；上傳帳單的交易則為文字，此時用 amount / level 提供金額與風險"""
     store = get_report_store()
-    match = df.loc[df["TransactionID"] == txn_id]
+    match = df.loc[df["TransactionID"] == txn_id] if isinstance(txn_id, (int, np.integer)) else df.iloc[0:0]
     store.append({
-        "回報編號": f"R{len(store) + 1:04d}",
-        "回報時間": datetime.now(ZoneInfo("Asia/Taipei")).strftime("%Y-%m-%d %H:%M"),
-        "顧客": customer,
-        "交易編號": int(txn_id),
-        "金額 (USD)": float(match["TransactionAmt"].iloc[0]) if not match.empty else None,
-        "模型風險等級": match["level"].iloc[0] if not match.empty else "查無交易",
-        "回報類型": kind,
-        "顧客說明": detail,
-        "聯絡方式": contact,
-        "處理狀態": status,
-        "處理人員": handler,
-        "覆核備註": "",
+        "Case ID": f"R{len(store) + 1:04d}",
+        "Submitted": now_str(),
+        "Customer": customer,
+        "Transaction ID": str(txn_id),
+        "Amount (USD)": float(match["TransactionAmt"].iloc[0]) if not match.empty else amount,
+        "Model Risk Level": match["level"].iloc[0] if not match.empty else (level or "Not found"),
+        "Report Type": kind,
+        "Customer Note": detail,
+        "Contact": contact,
+        "Status": status,
+        "Handled By": handler,
+        "Review Note": "",
     })
 
 
 def pending_count() -> int:
-    return sum(r["處理狀態"] in ("待覆核", "覆核中") for r in get_report_store())
+    return sum(r["Status"] in (ST_PENDING, ST_REVIEW) for r in get_report_store())
 
 
 # =========================================================
 # 共用：後台帳號密碼
 # ---------------------------------------------------------
-# 正式做法：在 Streamlit Cloud 的 App settings → Secrets 設定帳密，
-#           這樣密碼不會出現在 GitHub 上公開的程式碼裡。
-# 若沒有設定，使用下面的示範帳密（admin / ncu2026）。
+# 正式做法：在 Streamlit Cloud 的 App settings → Secrets 設定帳密，密碼就不會出現在 GitHub 上。
+# 若沒有設定，使用示範帳密（admin / ncu2026）。
 # =========================================================
 def get_credentials():
     try:
@@ -234,284 +216,496 @@ def get_credentials():
         return "admin", "ncu2026"
 
 
-# ---------------------------------------------------------
+# =========================================================
+# 2. 後台（風控人員工作台）
+# =========================================================
 def render_backend():
-    # 2. 後台（員工工作台）
-    # ---------------------------------------------------------
     top_l, top_r = st.columns([5, 1])
     with top_l:
-        st.title("交易預警與覆核工作台")
-        st.caption(
-            f"{BANK_NAME} 風控部門內部系統｜以機器學習模型分析 {len(df):,} 筆線上交易。"
-            "資料來源：Kaggle IEEE-CIS Fraud Detection。"
-        )
+        st.title("Transaction Alert & Review Workbench")
+        st.caption(f"{BANK_NAME} Risk Management · Internal system · Machine-learning analysis of "
+                   f"{len(df):,} online transactions. Data source: Kaggle IEEE-CIS Fraud Detection.")
     with top_r:
         st.write("")
-        st.caption(f"已登入：{st.session_state.user}｜待處理回報：{pending_count()} 筆")
-        if st.button("登出", width="stretch"):
+        st.caption(f"Signed in as {st.session_state.user} · Open cases: {pending_count()}")
+        if st.button("Sign out", width="stretch"):
             st.session_state.page = "front"
             st.session_state.user = None
             st.rerun()
 
     tab_overview, tab_search, tab_list, tab_model, tab_reports = st.tabs(
-        ["風險總覽", "交易查詢", "高風險清單", "模型說明", "顧客回報"]
+        ["Risk Overview", "Transaction Lookup", "High-Risk List", "Model", "Customer Reports"]
     )
 
-
-    # =========================================================
-    # 分頁一：風險總覽
-    # =========================================================
+    # ---------------- 分頁一：Risk Overview ----------------
     with tab_overview:
-        n_high = int((df["level"] == "高風險").sum())
-        amt_high = df.loc[df["level"] == "高風險", "TransactionAmt"].sum()
-
+        n_high = int((df["level"] == HIGH).sum())
+        amt_high = df.loc[df["level"] == HIGH, "TransactionAmt"].sum()
         c1, c2, c3, c4 = st.columns(4)
-        c1.metric("分析交易筆數", f"{len(df):,}")
-        c2.metric(f"高風險交易（占 {n_high / len(df):.1%}）", f"{n_high:,}")
-        c3.metric("高風險交易總金額", f"${amt_high:,.0f}")
-        c4.metric("模型 AUC", f"{metrics['Blend']:.4f}", help="AUC 越接近 1，模型越能把詐欺交易排在前面")
-
+        c1.metric("Transactions analyzed", f"{len(df):,}")
+        c2.metric(f"High-risk transactions ({n_high / len(df):.1%})", f"{n_high:,}")
+        c3.metric("High-risk amount", f"${amt_high:,.0f}")
+        c4.metric("Model AUC", f"{metrics['Blend']:.4f}",
+                  help="The closer AUC is to 1, the better the model ranks fraud above legitimate transactions.")
         st.divider()
 
-        # --- 每週高風險比例趨勢 ---
-        st.subheader("每週高風險交易比例")
-        weekly = (
-            df.set_index("Date")
-            .resample("W")["level"]
-            .agg(lambda s: (s == "高風險").mean())
-            .reset_index(name="高風險比例")
-        )
-        fig = px.line(weekly, x="Date", y="高風險比例", markers=True)
+        st.subheader("Weekly high-risk rate")
+        weekly = (df.set_index("Date").resample("W")["level"]
+                  .agg(lambda s: (s == HIGH).mean()).reset_index(name="high_rate"))
+        fig = px.line(weekly, x="Date", y="high_rate", markers=True)
         fig.update_traces(line=dict(color=BLUE, width=2), marker=dict(size=8),
-                          hovertemplate="%{x|%Y-%m-%d} 當週<br>高風險比例：%{y:.2%}<extra></extra>")
+                          hovertemplate="Week of %{x|%Y-%m-%d}<br>High-risk rate: %{y:.2%}<extra></extra>")
         fig.update_yaxes(tickformat=".1%", rangemode="tozero", title=None)
         fig.update_xaxes(title=None)
         st.plotly_chart(style_fig(fig), width="stretch")
 
-        # --- 依類別比較 ---
         col_a, col_b = st.columns(2)
-
         with col_a:
-            st.subheader("各產品類別的高風險比例")
+            st.subheader("High-risk rate by product code")
             g = high_rate_by("ProductCD", min_count=1)
-            fig = px.bar(g, x="ProductCD", y="高風險比例", custom_data=["交易數", "高風險數"])
+            fig = px.bar(g, x="ProductCD", y="high_rate", custom_data=["n", "n_high"])
             fig.update_traces(marker_color=BLUE, marker_cornerradius=4,
-                              hovertemplate="產品 %{x}<br>高風險比例：%{y:.2%}<br>"
-                                            "高風險 %{customdata[1]:,} / 共 %{customdata[0]:,} 筆<extra></extra>")
+                              hovertemplate="Product %{x}<br>High-risk rate: %{y:.2%}<br>"
+                                            "%{customdata[1]:,} high-risk of %{customdata[0]:,}<extra></extra>")
             fig.update_yaxes(tickformat=".0%", title=None)
             fig.update_xaxes(title=None)
             st.plotly_chart(style_fig(fig), width="stretch")
-
         with col_b:
-            st.subheader("Email 網域高風險比例（前 10 名）")
+            st.subheader("Email domains with the highest high-risk rate (top 10)")
             g = high_rate_by("P_emaildomain", min_count=1000, top=10).iloc[::-1]
-            fig = px.bar(g, x="高風險比例", y="P_emaildomain", orientation="h",
-                         custom_data=["交易數", "高風險數"])
+            fig = px.bar(g, x="high_rate", y="P_emaildomain", orientation="h", custom_data=["n", "n_high"])
             fig.update_traces(marker_color=BLUE, marker_cornerradius=4,
-                              hovertemplate="%{y}<br>高風險比例：%{x:.2%}<br>"
-                                            "高風險 %{customdata[1]:,} / 共 %{customdata[0]:,} 筆<extra></extra>")
+                              hovertemplate="%{y}<br>High-risk rate: %{x:.2%}<br>"
+                                            "%{customdata[1]:,} high-risk of %{customdata[0]:,}<extra></extra>")
             fig.update_xaxes(tickformat=".0%", title=None)
             fig.update_yaxes(title=None)
             st.plotly_chart(style_fig(fig), width="stretch")
-            st.caption("只列出交易數 ≥ 1,000 筆的網域，避免樣本太少造成誤判。")
+            st.caption("Only domains with at least 1,000 transactions are shown, to avoid small-sample noise.")
 
-        with st.expander("風險等級怎麼定義？"):
-            st.markdown(
-                f"""
-    - 模型給每筆交易一個 **風險分數（0～1）**。它是**排名百分位**，不是「詐欺機率」。
-    - 訓練資料中約有 **{metrics['fraud_rate']:.1%}** 的交易是詐欺，因此我們把分數最高的
-      **{metrics['fraud_rate']:.1%}** 定為 **高風險**（分數 ≥ {HIGH_CUT:.3f}）。
-    - 接下來到前 10% 為 **中風險**（分數 ≥ {MID_CUT:.3f}），其餘為 **低風險**。
-    """
-            )
+        with st.expander("How are risk levels defined?"):
+            st.markdown(f"""
+- The model assigns each transaction a **risk score (0–1)**. It is a **rank percentile**, not a fraud probability.
+- About **{metrics['fraud_rate']:.1%}** of training transactions are fraudulent, so the top
+  **{metrics['fraud_rate']:.1%}** of scores are classified as **High** risk (score ≥ {HIGH_CUT:.3f}).
+- The next tier, up to the top 10%, is **Medium** risk (score ≥ {MID_CUT:.3f}); the rest are **Low** risk.
+""")
 
-
-    # =========================================================
-    # 分頁二：交易查詢
-    # =========================================================
+    # ---------------- 分頁二：Transaction Lookup ----------------
     with tab_search:
-        st.subheader("查詢單筆交易的風險")
-
-        # session_state 用來「記住」目前查詢的是哪一筆
-        if "query_id" not in st.session_state:
+        st.subheader("Look up a transaction")
+        if "query_id" not in st.session_state:      # 記住目前查詢的是哪一筆
             st.session_state.query_id = int(df["TransactionID"].iloc[0])
 
         b1, b2, b3 = st.columns([2, 1, 1])
         with b2:
             st.write("")
-            if st.button("隨機抽一筆", width="stretch"):
+            if st.button("Random transaction", width="stretch"):
                 st.session_state.query_id = int(df["TransactionID"].sample(1).iloc[0])
         with b3:
             st.write("")
-            if st.button("抽一筆高風險", width="stretch"):
-                st.session_state.query_id = int(
-                    df.loc[df["level"] == "高風險", "TransactionID"].sample(1).iloc[0]
-                )
+            if st.button("Random high-risk", width="stretch"):
+                st.session_state.query_id = int(df.loc[df["level"] == HIGH, "TransactionID"].sample(1).iloc[0])
         with b1:
-            tid = st.number_input(
-                "輸入交易編號（TransactionID）",
-                min_value=int(df["TransactionID"].min()),
-                max_value=int(df["TransactionID"].max()),
-                step=1,
-                key="query_id",
-            )
+            tid = st.number_input("Transaction ID", min_value=int(df["TransactionID"].min()),
+                                  max_value=int(df["TransactionID"].max()), step=1, key="query_id")
 
         row = df.loc[df["TransactionID"] == tid]
         if row.empty:
-            st.warning("找不到這筆交易，請確認編號是否正確。")
+            st.warning("Transaction not found. Please check the ID.")
         else:
             r = row.iloc[0]
             st.divider()
             left, right = st.columns([1, 1.3])
-
             with left:
-                st.markdown(f"#### 交易 #{int(r['TransactionID'])}")
+                st.markdown(f"#### Transaction #{int(r['TransactionID'])}")
                 st.markdown(level_badge(r["level"]), unsafe_allow_html=True)
                 st.write("")
-                st.metric("風險分數", f"{r['risk_score']:.3f}")
-                st.markdown(f"這筆交易比 **{r['percentile']:.1f}%** 的交易更可疑。")
-
-                # 風險量表：在 0～1 的刻度上標出這筆交易的位置
+                st.metric("Risk score", f"{r['risk_score']:.3f}")
+                st.markdown(f"This transaction is riskier than **{r['percentile']:.1f}%** of all transactions.")
                 gauge = go.Figure(go.Indicator(
-                    mode="gauge",
-                    value=float(r["risk_score"]),
-                    gauge=dict(
-                        shape="bullet",
-                        axis=dict(range=[0, 1]),
-                        bar=dict(color="#191919", thickness=0.35),
-                        steps=[
-                            dict(range=[0, MID_CUT], color="#d8f3dc"),
-                            dict(range=[MID_CUT, HIGH_CUT], color="#fde2d4"),
-                            dict(range=[HIGH_CUT, 1], color="#f8d0d0"),
-                        ],
-                    ),
+                    mode="gauge", value=float(r["risk_score"]),
+                    gauge=dict(shape="bullet", axis=dict(range=[0, 1]),
+                               bar=dict(color="#191919", thickness=0.35),
+                               steps=[dict(range=[0, MID_CUT], color="#d8f3dc"),
+                                      dict(range=[MID_CUT, HIGH_CUT], color="#fde2d4"),
+                                      dict(range=[HIGH_CUT, 1], color="#f8d0d0")]),
                 ))
                 gauge.update_layout(height=90, margin=dict(l=10, r=20, t=10, b=25))
                 st.plotly_chart(gauge, width="stretch")
-                st.caption("綠：低風險　橘：中風險　紅：高風險")
-
+                st.caption("Green: Low · Orange: Medium · Red: High")
             with right:
-                st.markdown("#### 交易資訊")
+                st.markdown("#### Transaction details")
                 info = {
-                    "推估交易時間": r["Date"].strftime("%Y-%m-%d %H:%M"),
-                    "金額 (USD)": f"${r['TransactionAmt']:,.2f}",
-                    "產品類別": r["ProductCD"],
-                    "卡片": f"{r['card4']} / {r['card6']}",
-                    "Email 網域": r["P_emaildomain"],
-                    "地區代碼": "未知" if pd.isna(r["addr1"]) else str(int(r["addr1"])),
-                    "裝置": r["DeviceType"] if r["DeviceInfo"] == "未知" else f"{r['DeviceType']}（{r['DeviceInfo']}）",
+                    "Est. transaction time": r["Date"].strftime("%Y-%m-%d %H:%M"),
+                    "Amount (USD)": f"${r['TransactionAmt']:,.2f}",
+                    "Product code": r["ProductCD"],
+                    "Card": f"{r['card4']} / {r['card6']}",
+                    "Email domain": r["P_emaildomain"],
+                    "Region code": UNKNOWN if pd.isna(r["addr1"]) else str(int(r["addr1"])),
+                    "Device": r["DeviceType"] if r["DeviceInfo"] == UNKNOWN else f"{r['DeviceType']} ({r['DeviceInfo']})",
                 }
-                st.table(pd.DataFrame(info.items(), columns=["項目", "內容"]).set_index("項目"))
+                st.table(pd.DataFrame(info.items(), columns=["Field", "Value"]).set_index("Field"))
 
-                # 與同類交易比較，幫助理解
-                same_prod = df[df["ProductCD"] == r["ProductCD"]]
-                median_amt = same_prod["TransactionAmt"].median()
-                dom_rate = (df.loc[df["P_emaildomain"] == r["P_emaildomain"], "level"] == "高風險").mean()
-                st.markdown("#### 與同類交易比較")
+                median_amt = df.loc[df["ProductCD"] == r["ProductCD"], "TransactionAmt"].median()
+                dom_rate = (df.loc[df["P_emaildomain"] == r["P_emaildomain"], "level"] == HIGH).mean()
+                st.markdown("#### Compared with similar transactions")
                 st.markdown(
-                    f"- 產品 **{r['ProductCD']}** 的交易金額中位數為 **${median_amt:,.2f}**，"
-                    f"這筆是它的 **{r['TransactionAmt'] / median_amt:.1f} 倍**。\n"
-                    f"- 使用 **{r['P_emaildomain']}** 的交易中，有 **{dom_rate:.1%}** 被列為高風險"
-                    f"（全體平均 {(df['level'] == '高風險').mean():.1%}）。"
+                    f"- The median amount for product **{r['ProductCD']}** is **${median_amt:,.2f}**; "
+                    f"this transaction is **{r['TransactionAmt'] / median_amt:.1f}×** that amount.\n"
+                    f"- **{dom_rate:.1%}** of transactions from **{r['P_emaildomain']}** are high-risk "
+                    f"(overall average {(df['level'] == HIGH).mean():.1%})."
                 )
 
-
-    # =========================================================
-    # 分頁三：高風險清單（可篩選、可下載）
-    # =========================================================
+    # ---------------- 分頁三：High-Risk List ----------------
     with tab_list:
-        st.subheader("篩選交易")
-
+        st.subheader("Filter transactions")
         f1, f2, f3 = st.columns(3)
-        levels = f1.multiselect("風險等級", ["高風險", "中風險", "低風險"], default=["高風險"])
-        prods = f2.multiselect("產品類別", sorted(df["ProductCD"].unique()))
-        cards = f3.multiselect("卡片品牌", sorted(df["card4"].unique()))
+        levels = f1.multiselect("Risk level", [HIGH, MEDIUM, LOW], default=[HIGH])
+        prods = f2.multiselect("Product code", sorted(df["ProductCD"].unique()))
+        cards = f3.multiselect("Card brand", sorted(df["card4"].unique()))
         amt_max = float(np.ceil(df["TransactionAmt"].max()))
-        amt_range = st.slider("金額範圍 (USD)", 0.0, amt_max, (0.0, amt_max), step=1.0)
+        amt_range = st.slider("Amount range (USD)", 0.0, amt_max, (0.0, amt_max), step=1.0)
 
-        view = df[df["level"].isin(levels) if levels else slice(None)]
+        view = df[df["level"].isin(levels)] if levels else df
         if prods:
             view = view[view["ProductCD"].isin(prods)]
         if cards:
             view = view[view["card4"].isin(cards)]
-        view = view[view["TransactionAmt"].between(*amt_range)]
-        view = view.sort_values("risk_score", ascending=False)
+        view = view[view["TransactionAmt"].between(*amt_range)].sort_values("risk_score", ascending=False)
 
-        st.markdown(f"符合條件：**{len(view):,}** 筆，以下依風險分數由高到低列出前 500 筆。")
+        st.markdown(f"**{len(view):,}** matching transactions. Showing the top 500 by risk score.")
         show_table(view.head(500))
+        st.download_button("Download results (CSV)", view.drop(columns=["percentile"]).to_csv(index=False).encode("utf-8-sig"),
+                           file_name="fraud_risk_list.csv", mime="text/csv")
 
-        st.download_button(
-            "下載篩選結果（CSV）",
-            view.drop(columns=["percentile"]).to_csv(index=False).encode("utf-8-sig"),
-            file_name="fraud_risk_list.csv",
-            mime="text/csv",
-        )
-
-
-    # =========================================================
-    # 分頁四：模型說明
-    # =========================================================
+    # ---------------- 分頁四：Model ----------------
     with tab_model:
-        st.subheader("模型表現")
-
+        st.subheader("Model performance")
         m = pd.DataFrame({
-            "模型": ["XGBoost", "CatBoost", "LightGBM", "三模型融合"],
+            "Model": ["XGBoost", "CatBoost", "LightGBM", "Rank blend"],
             "AUC": [metrics["XGBoost"], metrics["CatBoost"], metrics["LightGBM"], metrics["Blend"]],
         })
         # 用「點」而不是長條：AUC 差距很小，點圖不會誇大差異
-        fig = px.scatter(m, x="AUC", y="模型", text="AUC")
+        fig = px.scatter(m, x="AUC", y="Model", text="AUC")
         fig.update_traces(marker=dict(color=BLUE, size=14), texttemplate="%{x:.4f}",
-                          textposition="middle right", hovertemplate="%{y}：AUC %{x:.4f}<extra></extra>")
+                          textposition="middle right", hovertemplate="%{y}: AUC %{x:.4f}<extra></extra>")
         fig.update_xaxes(range=[0.93, 0.965], title=None, showgrid=True, gridcolor="#eeeeee")
-        fig.update_yaxes(title=None, categoryorder="array", categoryarray=m["模型"][::-1])
+        fig.update_yaxes(title=None, categoryorder="array", categoryarray=m["Model"][::-1])
         st.plotly_chart(style_fig(fig, height=260), width="stretch")
-        st.caption("AUC 為 6 折交叉驗證（Out-of-Fold）結果；四個模型差距很小，LightGBM 單獨表現最好。")
+        st.caption("AUC from 6-fold out-of-fold cross-validation. Differences are small; LightGBM alone performs best.")
 
         c1, c2, c3 = st.columns(3)
-        c1.metric("訓練交易數", f"{metrics['n_train']:,}")
-        c2.metric("詐欺比例", f"{metrics['fraud_rate']:.2%}")
-        c3.metric("使用特徵數", f"{metrics['n_features']}")
+        c1.metric("Training transactions", f"{metrics['n_train']:,}")
+        c2.metric("Fraud rate", f"{metrics['fraud_rate']:.2%}")
+        c3.metric("Features used", f"{metrics['n_features']}")
 
         st.divider()
         render_training_analysis()
-
         st.divider()
-        st.subheader("方法說明")
-        st.markdown(
-            """
-    **1. 資料**
-    Kaggle IEEE-CIS Fraud Detection 競賽資料，包含交易資訊（金額、產品、卡片、地址、Email）
-    與身分資訊（裝置、瀏覽器等），以 `TransactionID` 合併。
+        render_knn_check()
+        st.divider()
 
-    **2. 特徵工程**
-    - **持卡人識別（UID）**：資料沒有直接標示「是誰刷的卡」，我們以卡號特徵、地址與首次交易日推估出同一位持卡人，
-      再計算他的交易習慣（平均金額、標準差、交易間隔）。詐欺者常在短時間內密集刷卡測試，這些特徵能抓出異常。
-    - **D 欄位時間校正**：部分時間欄位會隨日期線性增加，先扣除日期，讓它們代表「真正的時間差」。
-    - **頻率編碼**：計算每個卡號、地址、Email 網域出現的頻率。
+        st.subheader("Methodology")
+        st.markdown("""
+**1. Data**
+Kaggle IEEE-CIS Fraud Detection competition data: transaction information (amount, product, card, address, email)
+and identity information (device, browser, etc.), joined on `TransactionID`.
 
-    **3. 驗證方式**
-    以「月份」分組進行 6 折交叉驗證（GroupKFold），確保驗證時不會用到同月份的資料，更接近真實情境。
+**2. Feature engineering**
+- **Cardholder identification (UID)**: The data does not label who made each transaction. We infer the same cardholder
+  from card features, address, and first-transaction date, then compute spending habits (mean amount, standard deviation,
+  time between transactions). Fraudsters often test cards with rapid bursts of transactions, which these features capture.
+- **D-column time correction**: Some time columns increase linearly with the date; subtracting the date turns them into true time gaps.
+- **Frequency encoding**: How often each card, address, and email domain appears.
 
-    **4. 模型與融合**
-    訓練 XGBoost、CatBoost、LightGBM 三種梯度提升樹模型，再以 **Rank 排序融合**（權重 0.45 / 0.30 / 0.25）。
+**3. Validation**
+6-fold cross-validation grouped by month (GroupKFold), so validation never uses data from the same month as training.
 
-    **5. 評估指標：AUC**
-    AUC 衡量模型「把詐欺交易排在正常交易前面」的能力：0.5 等於亂猜，1 代表完美。
-    """
-        )
+**4. Models and blending**
+Three gradient-boosted tree models (XGBoost, CatBoost, LightGBM), combined with a **rank blend** (weights 0.45 / 0.30 / 0.25).
 
-        st.info(
-            "**限制與說明**：風險分數是排名百分位，不是詐欺機率。"
-            "測試資料沒有公開答案，因此網站上的風險等級是模型預測，並非真實結果。"
-            "交易時間由秒數推估，起點為 2017-11-30。"
-        )
+**5. Evaluation metric: AUC**
+AUC measures how well the model ranks fraudulent transactions above legitimate ones: 0.5 is random guessing, 1 is perfect.
+""")
+        st.info("**Limitations**: Risk scores are rank percentiles, not fraud probabilities. The test set has no public labels, "
+                "so risk levels shown on this site are model predictions, not confirmed outcomes. "
+                "Transaction times are estimated from elapsed seconds, assuming a start date of 2017-11-30.")
 
     with tab_reports:
         render_reports_tab()
 
 
+# =========================================================
+# 共用：顧客上傳帳單的風險估計（最近鄰居法 kNN）
 # ---------------------------------------------------------
-# 模型說明分頁：訓練過程分析
+# 做法：在 50 萬筆已評分的交易中，找出與上傳交易「條件最相似」的 50 筆，以它們的平均風險分數作為估計值。
+# 相似的定義：先要求產品、卡片、Email、裝置、地區都相同，再找金額最接近的；
+#             若條件太嚴格找不到 50 筆，就逐步放寬條件。
+# =========================================================
+KNN_K = 50
+KNN_KEYS = ["ProductCD", "card4", "card6", "P_emaildomain", "DeviceType", "addr1"]
+KNN_LEVELS = [KNN_KEYS[:n] for n in (6, 5, 4, 3, 1, 0)]
+KNN_LEVEL_DESC = {
+    6: "Product, card brand, card type, email, device, region",
+    5: "Product, card brand, card type, email, device",
+    4: "Product, card brand, card type, email",
+    3: "Product, card brand, card type",
+    1: "Product only",
+    0: "Amount only",
+}
+
+
+def addr_key(v) -> str:
+    return "-1" if pd.isna(v) else str(int(float(v)))
+
+
+@st.cache_resource
+def build_knn_index():
+    """把參考交易依金額排序，並依各層比對條件分組（只建一次）"""
+    ref = df[KNN_KEYS + ["TransactionAmt", "risk_score", "level", "TransactionID"]].copy()
+    ref["addr1"] = ref["addr1"].map(addr_key)
+    ref["logamt"] = np.log1p(ref["TransactionAmt"]).astype(np.float32)
+    ref = ref.sort_values("logamt", kind="mergesort").reset_index(drop=True)
+    arrays = {
+        "amt": ref["logamt"].to_numpy(),
+        "score": ref["risk_score"].to_numpy(np.float32),
+        "high": (ref["level"] == HIGH).to_numpy(),
+        "tid": ref["TransactionID"].to_numpy(),
+    }
+    groups = {}
+    for keys in KNN_LEVELS:
+        if not keys:
+            groups[0] = {(): np.arange(len(ref), dtype=np.int32)}
+            continue
+        idx = ref.groupby(keys, sort=False).indices
+        groups[len(keys)] = {(k if isinstance(k, tuple) else (k,)): v.astype(np.int32) for k, v in idx.items()}
+    return arrays, groups
+
+
+def knn_estimate(row: dict, exclude_tid=None):
+    """回傳（平均風險分數, 相似交易中高風險的比例, 使用的比對層級）"""
+    arrays, groups = build_knn_index()
+    la = np.log1p(row["TransactionAmt"])
+    need = KNN_K + (1 if exclude_tid is not None else 0)
+    for keys in KNN_LEVELS:
+        if any(row.get(k) is None for k in keys):       # 顧客沒提供的欄位，不拿來比對
+            continue
+        pos = groups[len(keys)].get(tuple(row[k] for k in keys))
+        if pos is None or len(pos) < need:              # 符合條件的交易太少 → 放寬
+            continue
+        c = int(np.searchsorted(arrays["amt"][pos], la))
+        cand = pos[max(0, c - need): min(len(pos), c + need)]
+        cand = cand[np.argsort(np.abs(arrays["amt"][cand] - la), kind="stable")]
+        if exclude_tid is not None:
+            cand = cand[arrays["tid"][cand] != exclude_tid]
+        cand = cand[:KNN_K]
+        return float(arrays["score"][cand].mean()), float(arrays["high"][cand].mean()), len(keys)
+
+
+def ref_row(r) -> dict:
+    return {"TransactionAmt": r.TransactionAmt, "ProductCD": r.ProductCD, "card4": r.card4,
+            "card6": r.card6, "P_emaildomain": r.P_emaildomain, "DeviceType": r.DeviceType,
+            "addr1": addr_key(r.addr1)}
+
+
+def rank_auc(score, label) -> float:
+    """AUC：隨機一個正例分數高於隨機一個負例的機率"""
+    r = pd.Series(score).rank().to_numpy()
+    n1 = int(label.sum()); n0 = len(label) - n1
+    return float((r[label].sum() - n1 * (n1 + 1) / 2) / (n1 * n0))
+
+
+@st.cache_data
+def knn_calibration(n: int = 20000):
+    """拿已評分的交易「假裝成顧客上傳」，檢查 kNN 估計與原模型的一致程度，並決定風險等級門檻"""
+    sample = df.sample(n, random_state=0)
+    est = np.array([knn_estimate(ref_row(r), exclude_tid=r.TransactionID)[0]
+                    for r in sample.itertuples(index=False)])
+    orig = sample["risk_score"].to_numpy()
+    orig_high = (sample["level"] == HIGH).to_numpy()
+    high_cut = float(np.quantile(est, 1 - metrics["fraud_rate"]))
+    mid_cut = float(np.quantile(est, 0.90))
+    est_high = est >= high_cut
+    return {
+        "n": n,
+        "spearman": float(pd.Series(est).corr(pd.Series(orig), method="spearman")),
+        "auc": rank_auc(est, orig_high),
+        "recall": float((est_high & orig_high).sum() / orig_high.sum()),
+        "precision": float((est_high & orig_high).sum() / max(est_high.sum(), 1)),
+        "high_cut": high_cut,
+        "mid_cut": mid_cut,
+    }
+
+
+# ---- 上傳檔案的欄位與數值整理（英文、Kaggle 原始欄位、中文欄位都認得）----
+COLUMN_ALIASES = {
+    "TransactionAmt": ["transactionamt", "amount", "金額", "交易金額"],
+    "ProductCD": ["productcd", "productcode", "product", "產品類別", "產品代碼"],
+    "card4": ["card4", "cardbrand", "卡片品牌", "卡別"],
+    "card6": ["card6", "cardtype", "卡片種類", "卡種"],
+    "P_emaildomain": ["p_emaildomain", "emaildomain", "email", "email網域", "電子郵件網域"],
+    "addr1": ["addr1", "regioncode", "region", "地區代碼"],
+    "DeviceType": ["devicetype", "device", "裝置類型", "交易裝置"],
+    "TransactionID": ["transactionid", "交易編號"],
+    "TxnTime": ["transactiontime", "date", "time", "交易時間", "日期", "交易日期"],
+}
+COLUMN_LABEL = {"TransactionAmt": "Amount", "ProductCD": "Product Code", "card4": "Card Brand", "card6": "Card Type",
+                "P_emaildomain": "Email Domain", "addr1": "Region Code", "DeviceType": "Device Type",
+                "TransactionID": "Transaction ID", "TxnTime": "Transaction Time"}
+CARD6_IN = {"credit": "credit", "credit card": "credit", "debit": "debit", "debit card": "debit",
+            "信用卡": "credit", "簽帳金融卡": "debit", "金融卡": "debit", "簽帳卡": "debit"}
+DEVICE_IN = {"desktop": "desktop", "computer": "desktop", "mobile": "mobile", "phone": "mobile",
+             "電腦": "desktop", "桌機": "desktop", "手機": "mobile"}
+CARD6_LABEL = {"debit": "Debit", "credit": "Credit"}
+
+
+def read_bill_file(uploaded) -> pd.DataFrame:
+    if uploaded.name.lower().endswith((".xlsx", ".xls")):
+        return pd.read_excel(uploaded)
+    for enc in ("utf-8-sig", "cp950"):          # cp950：台灣 Excel 另存 CSV 常見的編碼
+        try:
+            uploaded.seek(0)
+            return pd.read_csv(uploaded, encoding=enc)
+        except UnicodeDecodeError:
+            continue
+    raise ValueError("Unsupported file encoding")
+
+
+def normalize_bill(raw: pd.DataFrame):
+    """把顧客上傳的表格整理成系統格式；回傳（整理後資料, 找到的欄位, 缺少的欄位, 無效筆數）"""
+    lookup = {str(c).strip().lower().replace(" ", "").replace("_", ""): c for c in raw.columns}
+    found = {}
+    for std, aliases in COLUMN_ALIASES.items():
+        for a in aliases:
+            key = a.replace(" ", "").replace("_", "")
+            if key in lookup:
+                found[std] = lookup[key]
+                break
+    out = pd.DataFrame(index=raw.index)
+
+    def clean(col, fn):
+        if col not in found:
+            return pd.Series([None] * len(raw), index=raw.index)
+        return raw[found[col]].map(lambda v: None if pd.isna(v) or str(v).strip() == "" else fn(v))
+
+    out["TransactionAmt"] = (pd.to_numeric(raw[found["TransactionAmt"]], errors="coerce")
+                             if "TransactionAmt" in found else np.nan)
+    out["ProductCD"] = clean("ProductCD", lambda v: str(v).strip().upper())
+    out["card4"] = clean("card4", lambda v: "american express" if str(v).strip().lower() in ("amex", "american express")
+                         else str(v).strip().lower())
+    out["card6"] = clean("card6", lambda v: CARD6_IN.get(str(v).strip().lower(), str(v).strip().lower()))
+    out["P_emaildomain"] = clean("P_emaildomain", lambda v: str(v).strip().lower())
+    out["DeviceType"] = clean("DeviceType", lambda v: DEVICE_IN.get(str(v).strip().lower(), str(v).strip().lower()))
+    out["addr1"] = clean("addr1", addr_key)
+    out["TxnID"] = clean("TransactionID", lambda v: str(v).strip())
+    out["TxnTime"] = clean("TxnTime", lambda v: str(v).strip())
+
+    # 空白一律視為「未提供」（None），比對時不使用該條件
+    for c in out.columns.drop("TransactionAmt"):
+        out[c] = out[c].astype(object).where(out[c].notna(), None)
+    valid = out["TransactionAmt"].notna() & (out["TransactionAmt"] > 0)
+    missing = [COLUMN_LABEL[c] for c in KNN_KEYS + ["TransactionAmt"] if c not in found]
+    return out[valid].reset_index(drop=True), [COLUMN_LABEL[c] for c in found], missing, int((~valid).sum())
+
+
+def score_bill(bill: pd.DataFrame) -> pd.DataFrame:
+    """逐筆估計風險，回傳檢測結果表"""
+    cal = knn_calibration()
+
+    def v(x, default=None):
+        return default if x is None or (isinstance(x, float) and np.isnan(x)) else x
+
+    rows = []
+    for i, r in bill.iterrows():
+        row = {k: v(r[k]) for k in KNN_KEYS + ["TransactionAmt"]}
+        score, high_share, lvl = knn_estimate(row)
+        level = HIGH if score >= cal["high_cut"] else (MEDIUM if score >= cal["mid_cut"] else LOW)
+        rows.append({
+            "No.": i + 1,
+            "Transaction Time": v(r["TxnTime"], ""),
+            "Transaction ID": v(r["TxnID"], ""),
+            "Amount (USD)": float(r["TransactionAmt"]),
+            "Product Code": v(r["ProductCD"], NOT_PROVIDED),
+            "Card": f"{v(r['card4'], NOT_PROVIDED)} / {CARD6_LABEL.get(v(r['card6']), v(r['card6'], NOT_PROVIDED))}",
+            "Email Domain": v(r["P_emaildomain"], NOT_PROVIDED),
+            "Device": v(r["DeviceType"], NOT_PROVIDED),
+            "Risk Level": level,
+            "High-Risk Share of Similar Txns": high_share,
+            "Matched On": KNN_LEVEL_DESC[lvl],
+            "_score": score,
+        })
+    return pd.DataFrame(rows)
+
+
+def bill_template() -> bytes:
+    t = pd.DataFrame({
+        "Transaction Time": ["2026-12-01 10:15", "2026-12-03 21:40", "2026-12-05 02:13"],
+        "Amount": [35.5, 120.0, 980.0],
+        "Product Code": ["W", "W", "C"],
+        "Card Brand": ["visa", "mastercard", "visa"],
+        "Card Type": ["Debit", "Credit", "Credit"],
+        "Email Domain": ["gmail.com", "yahoo.com", "anonymous.com"],
+        "Region Code": [299, 204, ""],
+        "Device Type": ["", "desktop", "mobile"],
+    })
+    return t.to_csv(index=False).encode("utf-8-sig")
+
+
+@st.cache_data
+def sample_bill() -> pd.DataFrame:
+    """範例帳單：從資料中抽 20 筆真實交易，轉成顧客常見的帳單格式"""
+    pick = pd.concat([
+        df[df["level"] == LOW].sample(16, random_state=7),
+        df[df["level"] == MEDIUM].sample(1, random_state=7),
+        df[df["level"] == HIGH].sample(3, random_state=7),
+    ]).sample(frac=1, random_state=7)
+    days = np.random.default_rng(7).integers(1, 30, len(pick))
+    today = pd.Timestamp(datetime.now(TIMEZONE).date())
+    return pd.DataFrame({
+        "Transaction Time": [(today - pd.Timedelta(days=int(d)) + (t - t.normalize())).strftime("%Y-%m-%d %H:%M")
+                             for d, t in zip(days, pick["Date"])],
+        "Amount": pick["TransactionAmt"].round(2).to_numpy(),
+        "Product Code": pick["ProductCD"].to_numpy(),
+        "Card Brand": pick["card4"].replace(UNKNOWN, "").to_numpy(),
+        "Card Type": pick["card6"].map(CARD6_LABEL).fillna("").to_numpy(),
+        "Email Domain": pick["P_emaildomain"].replace(UNKNOWN, "").to_numpy(),
+        "Region Code": pick["addr1"].map(lambda v: "" if pd.isna(v) else str(int(v))).to_numpy(),
+        "Device Type": pick["DeviceType"].replace(UNKNOWN, "").to_numpy(),
+    })
+
+
+# ---------------------------------------------------------
+# Model 分頁：帳單風險檢測（最近鄰居法）的準確度檢查
+# ---------------------------------------------------------
+def render_knn_check():
+    st.subheader("Statement Risk Check: similar-transaction matching")
+    st.markdown(f"""
+Statements uploaded by customers are not in the bank's records, so no model score is available for them.
+The system estimates risk with **k-nearest neighbors (kNN)**: among {len(df):,} scored transactions, it finds the
+**{KNN_K} most similar** and uses their average risk score. Matching first requires the same product, card, email,
+device, and region, then picks the closest amounts; if too few matches exist, conditions are relaxed step by step.
+""")
+    with st.spinner("Calculating…"):
+        cal = knn_calibration()
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Rank agreement (Spearman)", f"{cal['spearman']:.3f}",
+              help="Rank correlation between estimated scores and original model scores; 1 means identical ordering.")
+    c2.metric("AUC vs. model high-risk", f"{cal['auc']:.3f}",
+              help="How well the estimate ranks transactions the original model flagged as high-risk.")
+    c3.metric("High-risk recall", f"{cal['recall']:.1%}",
+              help="Share of model-flagged high-risk transactions that the estimate also flags as high-risk.")
+    c4.metric("High-risk precision", f"{cal['precision']:.1%}",
+              help="Share of estimate-flagged high-risk transactions that the original model also flagged.")
+    st.caption(f"Method: {cal['n']:,} scored transactions were randomly sampled and treated as customer uploads "
+               "(each excluded from its own matches), then compared with the original model. "
+               "The benchmark is the original model's judgment, not confirmed fraud labels.")
+    st.info("**Limitation**: This method can only match on fields visible in a statement. It has no access to the cardholder "
+            "behavior and anonymized features the original model uses, so it is less accurate. Results are for customer "
+            "reference only and are subject to manual review.")
+
+
+# ---------------------------------------------------------
+# Model 分頁：訓練過程分析
 # ---------------------------------------------------------
 def finding_card(col, label, value, text):
     with col, st.container(border=True, height="stretch"):
@@ -521,156 +715,135 @@ def finding_card(col, label, value, text):
 
 
 def render_training_analysis():
-    st.subheader("訓練過程分析")
+    st.subheader("Training analysis")
 
-    # ---- 四個重點發現（數字由上面的紀錄即時計算）----
     gap_blend = metrics["Blend"] - metrics["LightGBM"]
     gap_model = metrics["LightGBM"] - metrics["CatBoost"]
     fold_mean = FOLD_AUC[["XGBoost", "CatBoost", "LightGBM"]].mean(axis=1)
     hard, easy = fold_mean.idxmin(), fold_mean.idxmax()
-    near_cap = int((BEST_ITER["CatBoost 最佳迭代"] >= CAT_MAX_ITER - 150).sum())
-    xgb_lo, xgb_hi = BEST_ITER["XGBoost 最佳迭代"].min(), BEST_ITER["XGBoost 最佳迭代"].max()
+    near_cap = int((BEST_ITER["CatBoost best iteration"] >= CAT_MAX_ITER - 150).sum())
+    xgb_lo, xgb_hi = BEST_ITER["XGBoost best iteration"].min(), BEST_ITER["XGBoost best iteration"].max()
 
     c1, c2, c3, c4 = st.columns(4)
-    finding_card(c1, "融合 vs. 最佳單一模型", f"{gap_blend:+.4f}",
-                 f"Rank 融合（{metrics['Blend']:.4f}）比 LightGBM 單獨使用還低 {abs(gap_blend):.4f}。"
-                 f"表現最好的 LightGBM 只占 {BLEND_WEIGHTS['LightGBM']:.0%} 權重，"
-                 f"最弱的 CatBoost 卻占 {BLEND_WEIGHTS['CatBoost']:.0%}。")
-    finding_card(c2, "最佳單一模型", f"LightGBM {metrics['LightGBM']:.4f}",
-                 f"三個模型中 LightGBM 最好，CatBoost 最弱（{metrics['CatBoost']:.4f}），"
-                 f"兩者相差 {gap_model:.4f}。")
-    finding_card(c3, "各折之間的落差", f"{fold_mean.max() - fold_mean.min():.3f}",
-                 f"{FOLD_AUC['折'][hard]}最難，三模型平均 AUC {fold_mean[hard]:.4f}；"
-                 f"{FOLD_AUC['折'][easy]}最好，平均 {fold_mean[easy]:.4f}。")
-    finding_card(c4, "CatBoost 還沒訓練完", f"{near_cap} / 6 折",
-                 f"有 {near_cap} 折的最佳迭代落在 {CAT_MAX_ITER:,} 次上限的最後 150 次內，"
-                 f"分數仍在上升；相較之下 XGBoost 在第 {xgb_lo}–{xgb_hi} 次就收斂。")
+    finding_card(c1, "Blend vs. best single model", f"{gap_blend:+.4f}",
+                 f"The rank blend ({metrics['Blend']:.4f}) scores {abs(gap_blend):.4f} lower than LightGBM alone. "
+                 f"The best model, LightGBM, gets only {BLEND_WEIGHTS['LightGBM']:.0%} of the weight, "
+                 f"while the weakest, CatBoost, gets {BLEND_WEIGHTS['CatBoost']:.0%}.")
+    finding_card(c2, "Best single model", f"LightGBM {metrics['LightGBM']:.4f}",
+                 f"LightGBM performs best of the three; CatBoost is weakest ({metrics['CatBoost']:.4f}), "
+                 f"a gap of {gap_model:.4f}.")
+    finding_card(c3, "Spread across folds", f"{fold_mean.max() - fold_mean.min():.3f}",
+                 f"{FOLD_AUC['Fold'][hard]} is hardest (mean AUC {fold_mean[hard]:.4f}); "
+                 f"{FOLD_AUC['Fold'][easy]} is easiest (mean {fold_mean[easy]:.4f}).")
+    finding_card(c4, "CatBoost is undertrained", f"{near_cap} / 6 folds",
+                 f"In {near_cap} folds, the best iteration falls within the last 150 of the {CAT_MAX_ITER:,}-iteration cap "
+                 f"and the score is still rising; XGBoost, by contrast, converges by iteration {xgb_lo}–{xgb_hi}.")
 
     st.write("")
     left, right = st.columns(2)
-
-    # ---- 圖一：各折驗證 AUC ----
     with left, st.container(border=True):
-        st.markdown("#### 各折驗證 AUC")
-        st.caption("每一折以不同月份的資料做驗證。三個模型在各折的高低趨勢一致，代表難易度主要來自資料本身。")
-        long = FOLD_AUC.melt(id_vars="折", var_name="模型", value_name="AUC")
-        fig = px.line(long, x="折", y="AUC", color="模型", markers=True,
-                      color_discrete_sequence=SERIES_COLORS[:3])
-        fig.update_traces(line=dict(width=2), marker=dict(size=8),
-                          hovertemplate="%{y:.4f}<extra>%{fullData.name}</extra>")
+        st.markdown("#### Validation AUC by fold")
+        st.caption("Each fold validates on a different month. All three models rise and fall together, "
+                   "so difficulty comes mainly from the data itself.")
+        long = FOLD_AUC.melt(id_vars="Fold", var_name="Model", value_name="AUC")
+        fig = px.line(long, x="Fold", y="AUC", color="Model", markers=True, color_discrete_sequence=SERIES_COLORS[:3])
+        fig.update_traces(line=dict(width=2), marker=dict(size=8), hovertemplate="%{y:.4f}<extra>%{fullData.name}</extra>")
         fig = style_fig(fig, height=340)
-        fig.update_layout(showlegend=True, hovermode="x unified",
-                          legend=dict(orientation="h", y=1.1, x=0, title=None))
+        fig.update_layout(showlegend=True, hovermode="x unified", legend=dict(orientation="h", y=1.1, x=0, title=None))
         fig.update_yaxes(title="AUC", tickformat=".3f")
         fig.update_xaxes(title=None)
         st.plotly_chart(fig, width="stretch")
-        with st.expander("查看數據表"):
-            st.dataframe(FOLD_AUC.assign(三模型平均=fold_mean.round(4)), hide_index=True, width="stretch")
+        with st.expander("View data table"):
+            st.dataframe(FOLD_AUC.assign(**{"3-model mean": fold_mean.round(4)}), hide_index=True, width="stretch")
 
-    # ---- 圖二：CatBoost 學習曲線 ----
     with right, st.container(border=True):
-        st.markdown("#### CatBoost 學習曲線")
-        st.caption(f"各折驗證 AUC 隨迭代次數的變化。虛線是 {CAT_MAX_ITER:,} 次上限：多數折碰到上限時曲線仍在上升。")
-        curve = pd.DataFrame([
-            {"折": k, "迭代次數": CAT_ITERS[i], "AUC": v}
-            for k, vals in CAT_CURVE.items() for i, v in enumerate(vals)
-        ])
-        fig = px.line(curve, x="迭代次數", y="AUC", color="折", markers=True,
-                      color_discrete_sequence=SERIES_COLORS)
-        fig.update_traces(line=dict(width=2), marker=dict(size=8),
-                          hovertemplate="%{y:.4f}<extra>%{fullData.name}</extra>")
+        st.markdown("#### CatBoost learning curves")
+        st.caption(f"Validation AUC by iteration for each fold. The dashed line is the {CAT_MAX_ITER:,}-iteration cap: "
+                   "most folds are still improving when they hit it.")
+        curve = pd.DataFrame([{"Fold": k, "Iteration": CAT_ITERS[i], "AUC": v}
+                              for k, vals in CAT_CURVE.items() for i, v in enumerate(vals)])
+        fig = px.line(curve, x="Iteration", y="AUC", color="Fold", markers=True, color_discrete_sequence=SERIES_COLORS)
+        fig.update_traces(line=dict(width=2), marker=dict(size=8), hovertemplate="%{y:.4f}<extra>%{fullData.name}</extra>")
         fig.add_vline(x=CAT_MAX_ITER, line_dash="dash", line_color="#999999")
         fig = style_fig(fig, height=340)
-        fig.update_layout(showlegend=True, hovermode="x unified",
-                          legend=dict(orientation="h", y=1.1, x=0, title=None))
-        fig.update_yaxes(title="驗證 AUC", tickformat=".2f")
-        fig.update_xaxes(title="迭代次數", tickformat=",")
+        fig.update_layout(showlegend=True, hovermode="x unified", legend=dict(orientation="h", y=1.1, x=0, title=None))
+        fig.update_yaxes(title="Validation AUC", tickformat=".2f")
+        fig.update_xaxes(title="Iteration", tickformat=",")
         st.plotly_chart(fig, width="stretch")
-        with st.expander("查看各模型最佳迭代次數"):
+        with st.expander("View best iterations by model"):
             st.dataframe(BEST_ITER, hide_index=True, width="stretch")
-            st.caption("LightGBM 的最佳迭代次數在訓練時沒有輸出，因此未列出。")
+            st.caption("LightGBM's best iterations were not logged during training, so they are not listed.")
 
-    st.markdown("#### 後續改進方向")
-    st.markdown(
-        """
-1. **調整融合權重**：提高 LightGBM 的比重，或直接改用 LightGBM 單一模型，部署也更簡單。
-2. **讓 CatBoost 訓練完整**：提高迭代上限或學習率，它的分數還有上升空間。
-3. **檢查最難的那一折**：該月份的詐欺樣態可能與其他月份不同，值得進一步分析。
-"""
-    )
+    st.markdown("#### Next steps")
+    st.markdown("""
+1. **Rebalance the blend weights**: give LightGBM more weight, or use LightGBM alone, which also simplifies deployment.
+2. **Let CatBoost finish training**: raise the iteration cap or learning rate; its score still has room to improve.
+3. **Investigate the hardest fold**: fraud patterns in that month may differ from the others.
+""")
 
 
 # ---------------------------------------------------------
-# 後台第五個分頁：顧客回報（覆核佇列）
+# 後台第五個分頁：Customer Reports（覆核佇列）
 # ---------------------------------------------------------
 def render_reports_tab():
     store = get_report_store()
-    st.subheader("顧客回報覆核佇列")
-    st.caption("顧客在前台送出的回報會即時出現在這裡。資料暫存於網站記憶體，網站重新啟動後會清空。")
+    st.subheader("Customer report review queue")
+    st.caption("Reports submitted by customers appear here in real time. Data is held in memory and is cleared when the site restarts.")
 
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("全部回報", len(store))
-    c2.metric("待處理", pending_count())
-    c3.metric("非本人交易申報", sum(r["回報類型"] == KIND_NOT_ME for r in store))
-    c4.metric("已確認詐欺", sum(r["處理狀態"] == "已確認詐欺" for r in store))
+    c1.metric("All reports", len(store))
+    c2.metric("Open", pending_count())
+    c3.metric("Unauthorized transaction reports", sum(KIND_NOT_ME in r["Report Type"] for r in store))
+    c4.metric("Confirmed fraud", sum(r["Status"] == ST_FRAUD for r in store))
 
     if not store:
-        st.info("目前沒有顧客回報。顧客在前台送出回報後，會出現在這裡。")
+        st.info("No customer reports yet. Reports submitted on the customer site will appear here.")
     else:
         reports = pd.DataFrame(store)
-        st.markdown("修改 **處理狀態** 或 **覆核備註** 後，按下方「儲存覆核結果」。")
+        st.markdown("Edit **Status** or **Review Note**, then click **Save review results** below.")
         edited = st.data_editor(
-            reports,
-            hide_index=True,
-            width="stretch",
-            disabled=[c for c in reports.columns if c not in ("處理狀態", "覆核備註")],
+            reports, hide_index=True, width="stretch", key="report_editor",
+            disabled=[c for c in reports.columns if c not in ("Status", "Review Note")],
             column_config={
-                "處理狀態": st.column_config.SelectboxColumn(options=REPORT_STATUS, required=True),
-                "金額 (USD)": st.column_config.NumberColumn(format="$%.2f"),
-                "顧客說明": st.column_config.TextColumn(width="medium"),
-                "覆核備註": st.column_config.TextColumn(width="medium"),
+                "Status": st.column_config.SelectboxColumn(options=REPORT_STATUS, required=True),
+                "Amount (USD)": st.column_config.NumberColumn(format="$%.2f"),
+                "Customer Note": st.column_config.TextColumn(width="medium"),
+                "Review Note": st.column_config.TextColumn(width="medium"),
             },
-            key="report_editor",
         )
-        b1, b2 = st.columns([1, 1])
-        if b1.button("儲存覆核結果", type="primary", width="stretch"):
+        b1, b2 = st.columns(2)
+        if b1.button("Save review results", type="primary", width="stretch"):
             for rec, (_, row) in zip(store, edited.iterrows()):
-                if rec["處理狀態"] != row["處理狀態"] or rec["覆核備註"] != row["覆核備註"]:
-                    rec["處理狀態"] = row["處理狀態"]
-                    rec["覆核備註"] = row["覆核備註"]
-                    rec["處理人員"] = st.session_state.user
-            st.success("已儲存！")
+                if rec["Status"] != row["Status"] or rec["Review Note"] != row["Review Note"]:
+                    rec["Status"] = row["Status"]
+                    rec["Review Note"] = row["Review Note"]
+                    rec["Handled By"] = st.session_state.user
+            st.success("Saved.")
             st.rerun()
-        b2.download_button(
-            "下載回報紀錄（CSV）",
-            reports.to_csv(index=False).encode("utf-8-sig"),
-            file_name="customer_reports.csv",
-            mime="text/csv",
-            width="stretch",
-        )
+        b2.download_button("Download reports (CSV)", reports.to_csv(index=False).encode("utf-8-sig"),
+                           file_name="customer_reports.csv", mime="text/csv", width="stretch")
 
-    # 前台完成前，先用這個按鈕產生測試資料
-    with st.expander("測試用：新增一筆示範回報"):
-        if st.button("隨機產生一筆「非本人交易申報」"):
-            t = df.loc[df["level"] == "高風險"].sample(1).iloc[0]
-            add_report("示範顧客", int(t["TransactionID"]), KIND_NOT_ME,
-                       "我沒有在這個時間刷卡，也不認得這筆消費。", "0912-345-678")
+    with st.expander("Testing: add a sample report"):
+        if st.button("Generate a sample unauthorized transaction report"):
+            t = df.loc[df["level"] == HIGH].sample(1).iloc[0]
+            add_report("Sample customer", int(t["TransactionID"]), KIND_NOT_ME,
+                       "I did not make a purchase at this time and do not recognize this charge.", "0912-345-678")
             st.rerun()
 
 
 # =========================================================
-# 3. 登入頁
+# 3. 後台登入頁
 # =========================================================
 def render_login():
     _, mid, _ = st.columns([1, 1.2, 1])
     with mid:
         st.write("")
-        st.markdown("## 內部人員登入")
-        st.caption(f"{BANK_NAME} 風控部門專用，僅限授權員工使用。")
+        st.markdown("## Staff sign-in")
+        st.caption(f"{BANK_NAME} Risk Management. Authorized personnel only.")
         with st.form("login_form"):
-            username = st.text_input("帳號")
-            password = st.text_input("密碼", type="password")
-            submitted = st.form_submit_button("登入", type="primary", width="stretch")
+            username = st.text_input("Username")
+            password = st.text_input("Password", type="password")
+            submitted = st.form_submit_button("Sign in", type="primary", width="stretch")
         if submitted:
             real_user, real_pw = get_credentials()
             if hmac.compare_digest(username, real_user) and hmac.compare_digest(password, real_pw):
@@ -678,14 +851,14 @@ def render_login():
                 st.session_state.page = "back"
                 st.rerun()
             else:
-                st.error("帳號或密碼錯誤，請再試一次。")
-        if st.button("返回顧客首頁"):
+                st.error("Incorrect username or password. Please try again.")
+        if st.button("Back to customer site"):
             st.session_state.page = "front"
             st.rerun()
 
 
 # =========================================================
-# 4. 前台（顧客端網路銀行）
+# 4. 前台（顧客網路銀行）
 # =========================================================
 # 模擬顧客：帳號 → 預設密碼（可在 Streamlit Secrets 的 [customers] 覆蓋）
 DEFAULT_CUSTOMERS = {"SamChuang": "sam2026", "DentonLin": "denton2026", "FredLin": "fred2026"}
@@ -698,7 +871,6 @@ CUSTOMER_PROFILES = {
 }
 N_NORMAL_TXNS = 12        # 每位顧客的一般交易筆數
 SHIFT_TO_RECENT = True    # True：把交易日期平移到最近 30 天，看起來像「近期交易」
-CARD6_ZH = {"debit": "簽帳金融卡", "credit": "信用卡"}
 
 
 def get_customer_accounts():
@@ -713,13 +885,12 @@ def build_customer_txns(name: str) -> pd.DataFrame:
     """依顧客的消費習慣，從真實交易中挑出他的交易紀錄（固定亂數種子，每次結果相同）"""
     p = CUSTOMER_PROFILES[name]
     same_card = (df["card4"] == p["card4"]) & (df["card6"] == p["card6"])
-
-    normal_pool = df[same_card & (df["level"] == "低風險") & (df["P_emaildomain"] == p["email"])]
+    normal_pool = df[same_card & (df["level"] == LOW) & (df["P_emaildomain"] == p["email"])]
     if len(normal_pool) < N_NORMAL_TXNS:
-        normal_pool = df[same_card & (df["level"] == "低風險")]
-    high_pool = df[same_card & (df["level"] == "高風險")]
+        normal_pool = df[same_card & (df["level"] == LOW)]
+    high_pool = df[same_card & (df["level"] == HIGH)]
     if len(high_pool) < p["n_high"]:
-        high_pool = df[df["level"] == "高風險"]
+        high_pool = df[df["level"] == HIGH]
 
     normal = normal_pool.sample(N_NORMAL_TXNS, random_state=p["seed"])
     high = high_pool.sample(p["n_high"], random_state=p["seed"])
@@ -729,33 +900,37 @@ def build_customer_txns(name: str) -> pd.DataFrame:
         rng = np.random.default_rng(p["seed"])
         days_ago = np.concatenate([rng.integers(3, 31, len(normal)),   # 一般交易：3～30 天前
                                    rng.integers(0, 3, len(high))])     # 可疑交易：最近 0～2 天
-        today = pd.Timestamp(datetime.now(ZoneInfo("Asia/Taipei")).date())
+        today = pd.Timestamp(datetime.now(TIMEZONE).date())
         time_of_day = (txns["Date"] - txns["Date"].dt.normalize()).values
-        txns["交易時間"] = today - pd.to_timedelta(days_ago, unit="D") + time_of_day
+        txns["DisplayTime"] = today - pd.to_timedelta(days_ago, unit="D") + time_of_day
     else:
-        txns["交易時間"] = txns["Date"]
-    return txns.sort_values("交易時間", ascending=False)
+        txns["DisplayTime"] = txns["Date"]
+    return txns.sort_values("DisplayTime", ascending=False)
 
 
-def latest_report(customer: str, txn_id: int):
-    reports = [r for r in get_report_store() if r["顧客"] == customer and r["交易編號"] == txn_id]
+def latest_report(customer: str, txn_id):
+    reports = [r for r in get_report_store() if r["Customer"] == customer and r["Transaction ID"] == str(txn_id)]
     return reports[-1] if reports else None
 
 
 def customer_status(rep) -> str:
     """把後台的處理狀態，轉成顧客端顯示的狀態"""
-    if rep["回報類型"] == KIND_IS_ME:
-        return "已確認為本人交易"
+    if rep["Report Type"] == KIND_IS_ME:
+        return "Confirmed by cardholder"
     return {
-        "待覆核": "已受理，待覆核",
-        "覆核中": "覆核中",
-        "已確認詐欺": "覆核完成：確認為非本人交易",
-        "已確認正常": "覆核完成：確認為本人交易",
-    }[rep["處理狀態"]]
+        ST_PENDING: "Received, pending review",
+        ST_REVIEW: "Under review",
+        ST_FRAUD: "Closed: confirmed unauthorized",
+        ST_LEGIT: "Closed: confirmed authorized",
+    }[rep["Status"]]
 
 
-def fmt_txn_time(ts) -> str:
+def fmt_time(ts) -> str:
     return pd.Timestamp(ts).strftime("%Y-%m-%d %H:%M")
+
+
+def device_label(v) -> str:
+    return NOT_PROVIDED if v == UNKNOWN else v
 
 
 # ---------------------------------------------------------
@@ -764,21 +939,21 @@ def fmt_txn_time(ts) -> str:
 def render_customer_landing():
     top_l, top_r = st.columns([5, 1])
     with top_l:
-        st.title(f"{BANK_NAME} 網路銀行")
-        st.caption("個人網路銀行｜交易安全中心")
+        st.title(f"{BANK_NAME} Online Banking")
+        st.caption("Personal Online Banking · Transaction Security Center")
     with top_r:
         st.write("")
-        if st.button("內部人員入口", width="stretch"):
+        if st.button("Staff portal", width="stretch"):
             st.session_state.page = "login"
             st.rerun()
 
     left, right = st.columns([1, 1.3], gap="large")
     with left, st.container(border=True):
-        st.markdown("#### 會員登入")
+        st.markdown("#### Customer sign-in")
         with st.form("customer_login"):
-            username = st.text_input("使用者代號")
-            password = st.text_input("密碼", type="password")
-            submitted = st.form_submit_button("登入", type="primary", width="stretch")
+            username = st.text_input("User ID")
+            password = st.text_input("Password", type="password")
+            submitted = st.form_submit_button("Sign in", type="primary", width="stretch")
         if submitted:
             accounts = get_customer_accounts()
             if username in accounts and username in CUSTOMER_PROFILES and \
@@ -786,23 +961,25 @@ def render_customer_landing():
                 st.session_state.customer = username
                 st.rerun()
             else:
-                st.error("使用者代號或密碼錯誤，請重新輸入。")
+                st.error("Incorrect user ID or password. Please try again.")
 
     with right:
-        st.markdown("#### 交易安全服務")
-        st.markdown(
-            """
-**交易異常通知**
-系統以機器學習模型即時監控每一筆交易，偵測到異常時通知您進行確認。
+        st.markdown("#### Transaction security services")
+        st.markdown("""
+**Suspicious transaction alerts**
+Every transaction is monitored by a machine-learning model, and you are notified to confirm any unusual activity.
 
-**非本人交易申報**
-如發現非本人授權之交易，可線上提出申報，由風控人員進行覆核。
+**Unauthorized transaction reporting**
+If you find a transaction you did not authorize, report it online for review by our risk team.
 
-**交易爭議處理**
-對交易金額、重複扣款等有疑義時，可線上提出爭議申請並查詢處理進度。
-"""
-        )
-        st.caption("本網站為課程專題之模擬系統，所有顧客與交易資料均為模擬，不涉及真實個人資料。")
+**Transaction disputes**
+Questions about an amount or a duplicate charge? Submit a dispute online and track its progress.
+
+**Statement risk check**
+Upload statements from other cards or platforms to check them for suspicious transactions.
+""")
+        st.caption("This site is a simulated system for a course project. All customer and transaction data is simulated "
+                   "and contains no real personal information.")
 
 
 # ---------------------------------------------------------
@@ -812,136 +989,261 @@ def render_customer_portal():
     name = st.session_state.customer
     p = CUSTOMER_PROFILES[name]
     txns = build_customer_txns(name)
-    card_label = f"{p['card4'].upper()} {CARD6_ZH.get(p['card6'], '')} **** {p['last4']}"
+    card_label = f"{p['card4'].upper()} {CARD6_LABEL.get(p['card6'], '')} •••• {p['last4']}"
 
     top_l, top_r = st.columns([5, 1])
     with top_l:
-        st.title(f"{BANK_NAME} 網路銀行")
-        st.caption(f"{name} 您好｜{card_label}")
+        st.title(f"{BANK_NAME} Online Banking")
+        st.caption(f"Welcome, {name} · {card_label}")
     with top_r:
         st.write("")
-        if st.button("登出", width="stretch"):
+        if st.button("Sign out", width="stretch"):
             st.session_state.customer = None
             st.session_state.reporting = None
+            st.session_state.bill_result = None
             st.rerun()
 
     # 待確認：模型判定為高風險、且顧客尚未回覆的交易
-    flagged = txns[txns["level"] == "高風險"]
+    flagged = txns[txns["level"] == HIGH]
     pending = flagged[[latest_report(name, int(t)) is None for t in flagged["TransactionID"]]]
     if len(pending):
-        st.warning(f"您有 {len(pending)} 筆交易待確認，請儘速確認是否為本人交易。")
+        st.warning(f"You have {len(pending)} transaction(s) awaiting your confirmation. "
+                   "Please confirm whether you made them.")
     else:
-        st.success("目前沒有待確認的交易。")
+        st.success("No transactions are awaiting your confirmation.")
 
-    tab_alert, tab_hist, tab_progress, tab_dispute = st.tabs(
-        ["待確認交易", "交易明細", "申報與覆核進度", "交易爭議申請"]
+    tab_alert, tab_hist, tab_bill, tab_progress, tab_dispute = st.tabs(
+        ["Pending Confirmation", "Transaction History", "Statement Risk Check", "Case Status", "Dispute a Transaction"]
     )
 
-    # ---- 待確認交易 ----
+    # ---- Pending Confirmation ----
     with tab_alert:
         if pending.empty:
-            st.info("目前沒有需要您確認的交易。")
+            st.info("There are no transactions that need your confirmation.")
         for _, t in pending.iterrows():
             tid = int(t["TransactionID"])
             with st.container(border=True):
                 info, act = st.columns([2, 1])
                 with info:
-                    st.markdown(f"**交易異常通知**｜交易編號 {tid}")
+                    st.markdown(f"**Suspicious transaction alert** · Transaction ID {tid}")
                     st.markdown(
-                        f"交易時間：{fmt_txn_time(t['交易時間'])}　　"
-                        f"交易金額：**USD {t['TransactionAmt']:,.2f}**  \n"
-                        f"交易卡片：{card_label}　　"
-                        f"交易裝置：{'未提供' if t['DeviceType'] == '未知' else t['DeviceType']}"
+                        f"Time: {fmt_time(t['DisplayTime'])} · Amount: **USD {t['TransactionAmt']:,.2f}**  \n"
+                        f"Card: {card_label} · Device: {device_label(t['DeviceType'])}"
                     )
-                    st.caption("系統偵測到此筆交易與您的消費模式不符，請確認是否為本人交易。")
+                    st.caption("This online transaction does not match your usual spending pattern. "
+                               "Please confirm whether you made it.")
                 with act:
-                    if st.button("確認為本人交易", key=f"me_{tid}", width="stretch"):
-                        add_report(name, tid, KIND_IS_ME, "顧客確認為本人交易。", "",
-                                   status="已確認正常", handler="系統（顧客確認）")
-                        st.toast("已確認為本人交易，感謝您的配合。")
+                    if st.button("Yes, this was me", key=f"me_{tid}", width="stretch"):
+                        add_report(name, tid, KIND_IS_ME, "Cardholder confirmed the transaction.", "",
+                                   status=ST_LEGIT, handler="System (cardholder confirmation)")
+                        st.toast("Thank you. The transaction has been confirmed.")
                         st.rerun()
-                    if st.button("申報非本人交易", key=f"notme_{tid}", type="primary", width="stretch"):
+                    if st.button("No, report unauthorized", key=f"notme_{tid}", type="primary", width="stretch"):
                         st.session_state.reporting = tid
                         st.rerun()
 
                 if st.session_state.get("reporting") == tid:
                     with st.form(f"report_form_{tid}"):
-                        st.markdown("**非本人交易申報**")
-                        detail = st.text_area("情況說明（選填）", placeholder="例：本人未於該時間進行任何網路消費。")
-                        contact = st.text_input("聯絡電話（必填）")
-                        freeze = st.checkbox("同意暫停此卡片交易，以避免損失擴大")
+                        st.markdown("**Unauthorized transaction report**")
+                        detail = st.text_area("Details (optional)",
+                                              placeholder="e.g., I did not make any online purchase at this time.")
+                        contact = st.text_input("Contact phone (required)")
+                        freeze = st.checkbox("I agree to temporarily block this card to prevent further losses")
                         c1, c2 = st.columns(2)
-                        send = c1.form_submit_button("送出申報", type="primary", width="stretch")
-                        cancel = c2.form_submit_button("取消", width="stretch")
+                        send = c1.form_submit_button("Submit report", type="primary", width="stretch")
+                        cancel = c2.form_submit_button("Cancel", width="stretch")
                     if cancel:
                         st.session_state.reporting = None
                         st.rerun()
                     if send:
                         if not contact.strip():
-                            st.error("請填寫聯絡電話。")
+                            st.error("Please enter a contact phone number.")
                         else:
-                            note = detail.strip() or "（未填寫）"
+                            note = detail.strip() or "(none provided)"
                             if freeze:
-                                note += "【顧客同意暫停卡片】"
+                                note += " [Customer consents to card block]"
                             add_report(name, tid, KIND_NOT_ME, note, contact.strip())
                             st.session_state.reporting = None
-                            st.toast("申報已受理，風控人員將儘速進行覆核。")
+                            st.toast("Your report has been received and will be reviewed shortly.")
                             st.rerun()
 
-    # ---- 交易明細 ----
+    # ---- Transaction History ----
     with tab_hist:
         def status_of(row):
             rep = latest_report(name, int(row["TransactionID"]))
             if rep:
                 return customer_status(rep)
-            return "待確認" if row["level"] == "高風險" else "正常"
+            return "Awaiting confirmation" if row["level"] == HIGH else "Normal"
 
         hist = pd.DataFrame({
-            "交易時間": txns["交易時間"].map(fmt_txn_time),
-            "交易編號": txns["TransactionID"].astype(int),
-            "金額 (USD)": txns["TransactionAmt"],
-            "產品類別": txns["ProductCD"],
-            "交易裝置": txns["DeviceType"].replace("未知", "未提供"),
-            "狀態": txns.apply(status_of, axis=1),
+            "Transaction Time": txns["DisplayTime"].map(fmt_time),
+            "Transaction ID": txns["TransactionID"].astype(int),
+            "Amount (USD)": txns["TransactionAmt"],
+            "Product Code": txns["ProductCD"],
+            "Device": txns["DeviceType"].map(device_label),
+            "Status": txns.apply(status_of, axis=1),
         })
         st.dataframe(hist, hide_index=True, width="stretch",
-                     column_config={"金額 (USD)": st.column_config.NumberColumn(format="$%.2f")})
+                     column_config={"Amount (USD)": st.column_config.NumberColumn(format="$%.2f")})
         if SHIFT_TO_RECENT:
-            st.caption("交易時間為模擬顯示日期。")
+            st.caption("Transaction times are simulated display dates.")
 
-    # ---- 申報與覆核進度 ----
+    # ---- Statement Risk Check（顧客上傳，最近鄰居法估計）----
+    with tab_bill:
+        render_bill_check(name)
+
+    # ---- Case Status ----
     with tab_progress:
-        mine = [r for r in get_report_store() if r["顧客"] == name]
+        mine = [r for r in get_report_store() if r["Customer"] == name]
         if not mine:
-            st.info("目前沒有申報或爭議案件。")
-        step = {"待覆核": 1, "覆核中": 2, "已確認詐欺": 3, "已確認正常": 3}
+            st.info("You have no reports or disputes.")
+        step = {ST_PENDING: 1, ST_REVIEW: 2, ST_FRAUD: 3, ST_LEGIT: 3}
         for r in reversed(mine):
             with st.container(border=True):
                 a, b = st.columns([2, 1])
-                a.markdown(f"**案件編號 {r['回報編號']}**｜{r['回報類型']}")
-                a.caption(f"交易編號 {r['交易編號']}｜提交時間 {r['回報時間']}")
+                a.markdown(f"**Case {r['Case ID']}** · {r['Report Type']}")
+                ref = r["Transaction ID"]
+                a.caption(f"{'Transaction ' + ref if ref.isdigit() else ref} · Submitted {r['Submitted']}")
                 b.markdown(f"**{customer_status(r)}**")
-                st.progress(step[r["處理狀態"]] / 3, text="已受理 → 覆核中 → 覆核完成")
+                st.progress(step[r["Status"]] / 3, text="Received → Under review → Closed")
 
-    # ---- 交易爭議申請 ----
+    # ---- Dispute a Transaction ----
     with tab_dispute:
-        st.markdown("對交易金額、重複扣款等有疑義時，請填寫以下申請，我們將於受理後進行覆核。")
-        options = {
-            int(t["TransactionID"]): f"{fmt_txn_time(t['交易時間'])}｜USD {t['TransactionAmt']:,.2f}｜交易編號 {int(t['TransactionID'])}"
-            for _, t in txns.iterrows()
-        }
+        st.markdown("If you have a question about an amount or a duplicate charge, submit a dispute below. "
+                    "We will review it once received.")
+        options = {int(t["TransactionID"]): f"{fmt_time(t['DisplayTime'])} · USD {t['TransactionAmt']:,.2f} · "
+                                            f"Transaction ID {int(t['TransactionID'])}"
+                   for _, t in txns.iterrows()}
         with st.form("dispute_form", clear_on_submit=True):
-            tid = st.selectbox("爭議交易", list(options), format_func=options.get)
-            dtype = st.selectbox("爭議類型", DISPUTE_TYPES)
-            detail = st.text_area("爭議說明（必填）")
-            contact = st.text_input("聯絡電話（必填）")
-            send = st.form_submit_button("提交申請", type="primary")
+            tid = st.selectbox("Transaction", list(options), format_func=options.get)
+            dtype = st.selectbox("Dispute type", DISPUTE_TYPES)
+            detail = st.text_area("Description (required)")
+            contact = st.text_input("Contact phone (required)")
+            send = st.form_submit_button("Submit dispute", type="primary")
         if send:
             if not detail.strip() or not contact.strip():
-                st.error("請填寫爭議說明與聯絡電話。")
+                st.error("Please enter a description and a contact phone number.")
             else:
-                add_report(name, int(tid), f"交易爭議：{dtype}", detail.strip(), contact.strip())
-                st.success("爭議申請已受理，可至「申報與覆核進度」查詢處理狀態。")
+                add_report(name, int(tid), f"Dispute: {dtype}", detail.strip(), contact.strip())
+                st.success("Your dispute has been received. Track its progress under Case Status.")
+
+
+# ---------------------------------------------------------
+# 4-3. Statement Risk Check（顧客自行上傳其他卡片或平台的帳單）
+# ---------------------------------------------------------
+def render_bill_check(name: str):
+    st.markdown("Upload a statement from another card or platform. Each transaction is compared with historically "
+                "similar transactions to assess its risk.")
+    mode = st.radio("Check method", ["Upload a statement", "Enter one transaction", "Use a sample statement"],
+                    horizontal=True)
+
+    if mode == "Upload a statement":
+        st.download_button("Download statement template (CSV)", bill_template(),
+                           file_name="statement_template.csv", mime="text/csv")
+        uploaded = st.file_uploader("Upload statement (CSV or Excel)", type=["csv", "xlsx"])
+        if uploaded is not None:
+            try:
+                raw = read_bill_file(uploaded)
+            except Exception:
+                st.error("This file could not be read. Please upload a CSV or Excel file.")
+                return
+            bill, found, missing, invalid = normalize_bill(raw)
+            if "Amount" not in found:
+                st.error("No Amount column found. Please refer to the statement template.")
+                return
+            with st.container(border=True):
+                st.markdown("**File check**")
+                st.write(f"{len(raw)} rows found, {len(bill)} can be checked"
+                         + (f" ({invalid} rows with an invalid amount were skipped)" if invalid else "") + ".")
+                st.write("Recognized columns: " + ", ".join(found))
+                if missing:
+                    st.caption("Missing columns: " + ", ".join(missing)
+                               + ". Missing fields are excluded from matching, which may reduce accuracy.")
+                st.dataframe(raw.head(5), hide_index=True, width="stretch")
+            if st.button("Run check", type="primary", disabled=bill.empty):
+                st.session_state.bill_result = score_bill(bill)
+
+    elif mode == "Enter one transaction":
+        domains = [d for d in df["P_emaildomain"].value_counts().index if d != UNKNOWN][:30]
+        with st.form("manual_bill"):
+            c1, c2, c3 = st.columns(3)
+            amt = c1.number_input("Amount (USD)", min_value=0.01, value=50.0, step=10.0)
+            prod = c2.selectbox("Product code", sorted(df["ProductCD"].unique()))
+            card4 = c3.selectbox("Card brand", ["visa", "mastercard", "american express", "discover"])
+            c4, c5, c6 = st.columns(3)
+            card6 = c4.selectbox("Card type", ["Credit", "Debit"])
+            email = c5.selectbox("Email domain", [NOT_PROVIDED] + domains)
+            device = c6.selectbox("Device type", [NOT_PROVIDED, "desktop", "mobile"])
+            go_ = st.form_submit_button("Run check", type="primary")
+        if go_:
+            bill = pd.DataFrame([{
+                "TransactionAmt": amt, "ProductCD": prod, "card4": card4, "card6": card6.lower(),
+                "P_emaildomain": None if email == NOT_PROVIDED else email,
+                "DeviceType": None if device == NOT_PROVIDED else device,
+                "addr1": None, "TxnID": None, "TxnTime": None,
+            }])
+            st.session_state.bill_result = score_bill(bill)
+
+    else:
+        sample = sample_bill()
+        st.dataframe(sample, hide_index=True, width="stretch")
+        if st.button("Run check", type="primary"):
+            bill, *_ = normalize_bill(sample)
+            st.session_state.bill_result = score_bill(bill)
+
+    res = st.session_state.get("bill_result")
+    if res is None or res.empty:
+        return
+
+    # ---- 檢測結果 ----
+    st.divider()
+    st.markdown("#### Results")
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Transactions checked", len(res))
+    c2.metric("High risk", int((res["Risk Level"] == HIGH).sum()))
+    c3.metric("Medium risk", int((res["Risk Level"] == MEDIUM).sum()))
+    c4.metric("High-risk amount", f"${res.loc[res['Risk Level'] == HIGH, 'Amount (USD)'].sum():,.2f}")
+
+    order = {HIGH: 0, MEDIUM: 1, LOW: 2}
+    view = res.sort_values(["Risk Level", "_score"], key=lambda s: s.map(order) if s.name == "Risk Level" else -s)
+    st.dataframe(view.drop(columns=["_score"]), hide_index=True, width="stretch",
+                 column_config={
+                     "Amount (USD)": st.column_config.NumberColumn(format="$%.2f"),
+                     "High-Risk Share of Similar Txns": st.column_config.ProgressColumn(format="percent", min_value=0, max_value=1),
+                 })
+    st.caption(f"Each transaction is compared with the {KNN_K} most similar historical transactions. "
+               "“Matched On” shows the conditions actually used; the more complete the conditions, the more reliable "
+               "the result. These are estimates for reference only.")
+    st.download_button("Download report (CSV)", view.drop(columns=["_score"]).to_csv(index=False).encode("utf-8-sig"),
+                       file_name="statement_risk_report.csv", mime="text/csv")
+
+    flagged = view[view["Risk Level"] != LOW]
+    if flagged.empty:
+        st.success("No high- or medium-risk transactions were found.")
+        return
+    with st.container(border=True):
+        st.markdown("**Report unauthorized transactions**")
+        st.caption("If any of the transactions above were not authorized by you, select them and submit a report "
+                   "for review by our risk team.")
+        labels = {int(r["No."]): f"Item {int(r['No.'])} · {r['Transaction Time'] or 'time not provided'} · "
+                                 f"USD {r['Amount (USD)']:,.2f} · {r['Risk Level']}"
+                  for _, r in flagged.iterrows()}
+        with st.form("bill_report", clear_on_submit=True):
+            picks = st.multiselect("Select transactions", list(labels), format_func=labels.get)
+            detail = st.text_area("Details (optional)")
+            contact = st.text_input("Contact phone (required)")
+            send = st.form_submit_button("Submit report", type="primary")
+        if send:
+            if not picks or not contact.strip():
+                st.error("Please select at least one transaction and enter a contact phone number.")
+            else:
+                for k in picks:
+                    r = res[res["No."] == k].iloc[0]
+                    ref = r["Transaction ID"] or f"Uploaded statement, item {k}"
+                    add_report(name, ref, f"Statement check: {KIND_NOT_ME}",
+                               (detail.strip() or "(none provided)") + f" · Transaction time {r['Transaction Time'] or 'not provided'}",
+                               contact.strip(), amount=float(r["Amount (USD)"]), level=f"{r['Risk Level']} (kNN estimate)")
+                st.success(f"{len(picks)} report(s) submitted. Track progress under Case Status.")
 
 
 def render_front():
