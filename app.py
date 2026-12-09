@@ -528,7 +528,8 @@ def knn_calibration(n: int = 20000):
     est_high = est >= high_cut
     return {
         "n": n,
-        "spearman": float(pd.Series(est).corr(pd.Series(orig), method="spearman")),
+        # Spearman = 兩組「排名」的相關係數（自己算排名，不需要額外安裝 scipy）
+        "spearman": float(pd.Series(est).rank().corr(pd.Series(orig).rank())),
         "auc": rank_auc(est, orig_high),
         "recall": float((est_high & orig_high).sum() / orig_high.sum()),
         "precision": float((est_high & orig_high).sum() / max(est_high.sum(), 1)),
