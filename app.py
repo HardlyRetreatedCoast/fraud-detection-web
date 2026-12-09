@@ -8,6 +8,7 @@
 # 網站介面全部為英文；程式註解保留中文，方便組員閱讀。
 # =========================================================
 
+import base64
 import hmac
 import json
 from datetime import datetime
@@ -177,6 +178,27 @@ def inject_css():
     text-transform: uppercase; letter-spacing: .08em; }}
 </style>
 """, unsafe_allow_html=True)
+
+
+@st.cache_data
+def background_uri():
+    """把背景圖（background.jpg，與 app.py 放在同一資料夾）轉成網頁可直接使用的格式"""
+    p = DATA_DIR / "background.jpg"
+    return "data:image/jpeg;base64," + base64.b64encode(p.read_bytes()).decode() if p.exists() else None
+
+
+def photo_hero_css():
+    """登入頁的主視覺：總行照片當背景（建築在左下，登入框放右側天空處）"""
+    uri = background_uri()
+    bg = (f"url('{uri}') left bottom / cover no-repeat" if uri
+          else f"linear-gradient(135deg, {NAVY} 0%, {NAVY_2} 70%, #24508C 100%)")   # 沒有圖片時的備用樣式
+    st.markdown(f"""<style>
+[class*="st-key-photohero"] {{ background: {bg}; background-color: #8DBBEA; border-radius: 18px;
+    padding: 40px 44px; margin: 6px 0 26px 0; min-height: 540px; }}
+.lc-photo-kicker {{ color: {NAVY_2}; font-size: .8rem; font-weight: 700; letter-spacing: .16em; text-transform: uppercase; }}
+.lc-photo-title {{ font-family: 'Source Serif 4', Georgia, serif; color: {NAVY}; font-size: 2.15rem; font-weight: 700;
+    line-height: 1.15; margin: 8px 0 18px 0; text-shadow: 0 1px 12px rgba(255,255,255,.45); }}
+</style>""", unsafe_allow_html=True)
 
 
 def brand_bar(subtitle: str, note: str = "", button: str | None = None, key: str = "main") -> bool:
@@ -1055,8 +1077,18 @@ def render_login():
     if brand_bar("Risk Management · Internal", button="Back to customer site", key="stafflogin"):
         st.session_state.page = "front"
         st.rerun()
-    _, mid, _ = st.columns([1, 1.2, 1])
-    with mid, st.container(key="logincard"):
+    photo_hero_css()
+    with st.container(key="photohero_staff"):
+        _, right = st.columns([1.25, 1], gap="large")
+        with right:
+            st.markdown('<div class="lc-photo-kicker">Risk Management</div>'
+                        '<div class="lc-photo-title">Transaction Alert &amp; Review Workbench</div>',
+                        unsafe_allow_html=True)
+            render_staff_login_form()
+
+
+def render_staff_login_form():
+    with st.container(key="logincard"):
         st.markdown('<div class="lc-login-title">Staff sign-in</div>'
                     '<div class="lc-login-sub">Authorized risk management personnel only.</div>', unsafe_allow_html=True)
         with st.form("login_form", border=False):
@@ -1157,35 +1189,33 @@ def render_customer_landing():
         st.session_state.page = "login"
         st.rerun()
 
-    # ---- 主視覺：標語＋登入卡片 ----
-    with st.container(key="hero"):
-        left, right = st.columns([1.35, 1], gap="large", vertical_alignment="center")
-        left.markdown(f"""
-<div class="lc-hero-kicker">Transaction Security Center</div>
-<div class="lc-hero-title">Protecting every transaction, every day.</div>
-<div class="lc-hero-text">Every transaction on your {BANK_NAME} card is screened by our machine-learning fraud
-detection system. If something looks unusual, we ask you first, and our risk team reviews every report.</div>
-<div class="lc-hero-points">
-  <div><span class="lc-dot"></span>Real-time screening of online transactions</div>
-  <div><span class="lc-dot"></span>Confirm or report a transaction in one click</div>
-  <div><span class="lc-dot"></span>Track every case from report to resolution</div>
-</div>
-""", unsafe_allow_html=True)
-        with right, st.container(key="logincard"):
-            st.markdown('<div class="lc-login-title">Sign in to Online Banking</div>'
-                        '<div class="lc-login-sub">Use your User ID and password.</div>', unsafe_allow_html=True)
-            with st.form("customer_login", border=False):
-                username = st.text_input("User ID")
-                password = st.text_input("Password", type="password")
-                submitted = st.form_submit_button("Sign in", type="primary", width="stretch")
-            if submitted:
-                accounts = get_customer_accounts()
-                if username in accounts and username in CUSTOMER_PROFILES and \
-                        hmac.compare_digest(password, str(accounts[username])):
-                    st.session_state.customer = username
-                    st.rerun()
-                else:
-                    st.error("Incorrect user ID or password. Please try again.")
+    # ---- 主視覺：總行照片背景，標語與登入框放在右側 ----
+    photo_hero_css()
+    with st.container(key="photohero"):
+        _, right = st.columns([1.25, 1], gap="large")
+        with right:
+            st.markdown('<div class="lc-photo-kicker">Transaction Security Center</div>'
+                        '<div class="lc-photo-title">Protecting every transaction, every day.</div>',
+                        unsafe_allow_html=True)
+            with st.container(key="logincard"):
+                st.markdown('<div class="lc-login-title">Sign in to Online Banking</div>'
+                            '<div class="lc-login-sub">Use your User ID and password.</div>', unsafe_allow_html=True)
+                with st.form("customer_login", border=False):
+                    username = st.text_input("User ID")
+                    password = st.text_input("Password", type="password")
+                    submitted = st.form_submit_button("Sign in", type="primary", width="stretch")
+                if submitted:
+                    accounts = get_customer_accounts()
+                    if username in accounts and username in CUSTOMER_PROFILES and \
+                            hmac.compare_digest(password, str(accounts[username])):
+                        st.session_state.customer = username
+                        st.rerun()
+                    else:
+                        st.error("Incorrect user ID or password. Please try again.")
+
+    st.markdown(f'<div class="lc-section-sub" style="font-size:1.05rem;max-width:52rem">Every transaction on your '
+                f'{BANK_NAME} card is screened by our machine-learning fraud detection system. If something looks '
+                f'unusual, we ask you first, and our risk team reviews every report.</div>', unsafe_allow_html=True)
 
     # ---- 服務介紹 ----
     services = [
