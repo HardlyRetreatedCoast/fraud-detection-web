@@ -1,0 +1,16 @@
+# Logan Cox 網站主題（顏色、字型、圓角）
+[theme]
+base = "light"
+primaryColor = "#1D4E89"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F4F6F9"
+textColor = "#1A2433"
+linkColor = "#1D4E89"
+borderColor = "#DCE2EA"
+showWidgetBorder = true
+baseRadius = "10px"
+buttonRadius = "10px"
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+headingFont = "Source Serif 4:https://fonts.googleapis.com/css2?family=Source+Serif+4:wght@600;700&display=swap"
+headingFontWeights = [700, 700, 700, 600, 600, 600]
+chartCategoricalColors = ["#2F6DB5", "#D08C2C", "#1F9E89", "#8A6FC7", "#7A8B22", "#D2689A"]
