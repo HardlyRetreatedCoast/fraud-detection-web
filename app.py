@@ -307,6 +307,26 @@ def load_data(fraud_rate: float):
     return df, high_cut, mid_cut
 
 
+# ---------------------------------------------------------
+# 暫存（快取）版本檢查
+# ---------------------------------------------------------
+# Streamlit 只在「函式本身的程式碼」改變時才重算暫存。若只改了別處（例如資料讀取方式），
+# 有些函式會繼續用舊結果。因此每次更新程式就改一下 APP_VERSION；日期換到新的一天時也會自動清除，
+# 讓「時間平移到昨天」每天都會更新。
+APP_VERSION = "2026-12-10"
+
+
+@st.cache_resource
+def _cache_guard():
+    return {"key": None}
+
+
+_guard = _cache_guard()
+_cache_key = f"{APP_VERSION}|{datetime.now(TIMEZONE).date()}"
+if _guard["key"] != _cache_key:
+    st.cache_data.clear()
+    _guard["key"] = _cache_key
+
 metrics = load_metrics()
 df, HIGH_CUT, MID_CUT = load_data(metrics["fraud_rate"])
 
