@@ -184,8 +184,15 @@ section[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {{ gap: 0.25rem
 .lc-side-user b {{ color: {NAVY}; }}
 .lc-side-legal {{ color: #98A2B3; font-size: .7rem; margin-top: 10px; }}
 
+/* 細項頁面上方的返回列 */
+.st-key-topnav {{ border-bottom: 1px solid {LINE}; padding-bottom: 6px; margin-bottom: 4px; }}
+.st-key-topnav [data-testid="stBaseButton-tertiary"] p {{ color: {NAVY}; font-weight: 600; }}
+.lc-topnav-user {{ color: {MUTED}; font-size: .85rem; }}
+.st-key-topnav [data-testid="stMarkdownContainer"], .st-key-topnav [data-testid="stMarkdownContainer"] > div {{ margin: 0 !important; padding: 0 !important; }}
+.lc-topnav-user b {{ color: {GOLD}; letter-spacing: .18em; font-size: .72rem; margin-right: 8px; }}
+
 /* 登入卡片上的系統名稱、登入頁頁尾 */
-.lc-sys-name {{ font-family: 'Source Serif 4', Georgia, serif; color: {NAVY}; font-size: 2.1rem; font-weight: 700; line-height: 1; }}
+.lc-sys-name {{ font-family: 'Source Serif 4', Georgia, serif; color: {GOLD}; font-size: 2.1rem; font-weight: 700; line-height: 1; }}
 .lc-sys-sub {{ color: {GOLD}; font-size: .72rem; font-weight: 700; letter-spacing: .2em; text-transform: uppercase; margin: 6px 0 14px 0; }}
 .lc-login-legal {{ width: fit-content; margin: 0 auto; color: #E6ECF5; font-size: .72rem; padding: 5px 14px;
     background: rgba(20,40,75,.62); border-radius: 999px; }}
@@ -336,7 +343,7 @@ def load_data(fraud_rate: float):
 # Streamlit 只在「函式本身的程式碼」改變時才重算暫存。若只改了別處（例如資料讀取方式），
 # 有些函式會繼續用舊結果。因此每次更新程式就改一下 APP_VERSION；日期換到新的一天時也會自動清除，
 # 讓「時間平移到昨天」每天都會更新。
-APP_VERSION = "2026-12-12"
+APP_VERSION = "2026-12-12b"
 
 
 @st.cache_resource
@@ -788,6 +795,117 @@ def weekly_high_rate(merchant: str | None = None) -> pd.DataFrame:
         txns=("TransactionID", "size"), volume=("TransactionAmt", "sum"),
         high_rate=("level", lambda s: (s == HIGH).mean()))
     return w.reset_index()
+
+
+@st.cache_data
+def merchant_risk_mix(name: str) -> pd.DataFrame:
+    """某商家 High／Medium／Low 的筆數與金額占比"""
+    t = df[df["merchant"] == name]
+    g = t.groupby("level").agg(txns=("TransactionID", "size"), amount=("TransactionAmt", "sum")).reindex([HIGH, MEDIUM, LOW]).fillna(0)
+    g["txn_share"] = g["txns"] / g["txns"].sum()
+    g["amt_share"] = g["amount"] / g["amount"].sum()
+    return g.reset_index()
+
+
+@st.cache_data
+def weekly_flagged_amount(name: str) -> pd.DataFrame:
+    """某商家每週被標記為高風險的金額與筆數"""
+    t = df[df["merchant"] == name].assign(
+        high_amt=lambda x: np.where(x["level"] == HIGH, x["TransactionAmt"], 0.0),
+        is_high=lambda x: x["level"] == HIGH)
+    return t.set_index("Date").resample("W").agg(high_amt=("high_amt", "sum"), n_high=("is_high", "sum")).reset_index()
+
+
+@st.cache_data
+def merchant_segment_rates(name: str, by: str, top: int = 8) -> pd.DataFrame:
+    """某商家依客群（Email 網域或卡別）的高風險比例；取交易量最大的幾組，樣本太少的不列"""
+    t = df[df["merchant"] == name]
+    key = t["P_emaildomain"] if by == "email" else (t["card4"].str.title() + " " + t["card6"])
+    g = (t.assign(seg=key, is_high=t["level"] == HIGH).groupby("seg")
+         .agg(n=("TransactionID", "size"), n_high=("is_high", "sum")).reset_index())
+    g = g[g["n"] >= max(200, int(len(t) * 0.005))].nlargest(top, "n")
+    g["high_rate"] = g["n_high"] / g["n"]
+    g["label"] = g["seg"].replace({UNKNOWN: "Not provided"}).str.replace("Unknown Unknown", "Not provided")
+    return g.sort_values("high_rate")
+
+
+def _usd(x: float) -> str:
+    return f"${x:,.0f}" if x >= 100 else f"${x:,.2f}"
+
+
+@st.cache_data
+def merchant_ticket_rates(name: str, bands: int = 5) -> pd.DataFrame:
+    """某商家依交易金額分成五等分（每組筆數相同）的高風險比例"""
+    t = df[df["merchant"] == name]
+    b = pd.qcut(t["TransactionAmt"].rank(method="first"), bands, labels=False)
+    g = (t.assign(band=b, is_high=t["level"] == HIGH).groupby("band")
+         .agg(lo=("TransactionAmt", "min"), hi=("TransactionAmt", "max"), n=("TransactionID", "size"), n_high=("is_high", "sum"))
+         .reset_index())
+    g["high_rate"] = g["n_high"] / g["n"]
+    g["label"] = [f"{_usd(a)}–<br>{_usd(z)}" for a, z in zip(g["lo"], g["hi"])]
+    g["range"] = [f"{_usd(a)}–{_usd(z)}" for a, z in zip(g["lo"], g["hi"])]
+    return g
+
+
+def render_merchant_analytics(name: str, avg_rate: float):
+    """商家 Overview 的風險結構與客群／金額分析"""
+    left, right = st.columns([1.1, 1], gap="large")
+    with left:
+        st.markdown("#### Risk mix")
+        mix = merchant_risk_mix(name)
+        tbl = pd.DataFrame({
+            "Level": mix["level"], "Txns": mix["txns"].astype(int), "% of txns": mix["txn_share"],
+            "Amount": mix["amount"], "% of amount": mix["amt_share"],
+        })
+        st.dataframe(tbl, hide_index=True, width="stretch", column_config={
+            "Txns": st.column_config.NumberColumn(format="localized"),
+            "% of txns": st.column_config.NumberColumn(format="percent"),
+            "Amount": st.column_config.NumberColumn(format="dollar"),
+            "% of amount": st.column_config.NumberColumn(format="percent"),
+        })
+        hm = mix.set_index("level")
+        c1, c2 = st.columns(2)
+        c1.metric("Elevated-risk txns", f"{int(hm.loc[HIGH, 'txns'] + hm.loc[MEDIUM, 'txns']):,}")
+        c2.metric("Elevated-risk amount", money_short(hm.loc[HIGH, "amount"] + hm.loc[MEDIUM, "amount"]))
+    with right:
+        st.markdown("#### Weekly flagged amount")
+        w = weekly_flagged_amount(name)
+        fig = px.bar(w, x="Date", y="high_amt", custom_data=["n_high"])
+        fig.update_traces(marker_color=LEVEL_COLOR[HIGH], marker_cornerradius=4,
+                          hovertemplate="Week of %{x|%Y-%m-%d}<br>$%{y:,.0f} · %{customdata[0]:,} flagged<extra></extra>")
+        fig.update_yaxes(tickprefix="$", tickformat="~s", title=None)
+        fig.update_xaxes(title=None)
+        st.plotly_chart(style_fig(fig, height=330), width="stretch")
+
+    left, right = st.columns(2, gap="large")
+    with left:
+        e = merchant_segment_rates(name, "email")
+        by_card = len(e) < 2                                    # 沒有 Email 資料的商家改看卡別
+        if by_card:
+            e = merchant_segment_rates(name, "card")
+        st.markdown("#### High-risk rate by " + ("card" if by_card else "email domain"))
+        if True:
+            fig = px.bar(e, x="high_rate", y="label", orientation="h", custom_data=["n", "n_high"])
+            fig.update_traces(marker_color=BLUE, marker_cornerradius=4,
+                              hovertemplate="%{y}<br>%{x:.2%} · %{customdata[1]:,} of %{customdata[0]:,}<extra></extra>")
+            fig.add_vline(x=avg_rate, line_dash="dash", line_color="#8A94A6", line_width=1.5)
+            fig = style_fig(fig, height=60 + 38 * len(e))
+            fig.update_xaxes(tickformat=".1%", rangemode="tozero", title=None, showgrid=True, gridcolor="#eeeeee")
+            fig.update_yaxes(title=None, showgrid=False)
+            st.plotly_chart(fig, width="stretch")
+            st.caption(f"Dashed line: merchant average {avg_rate:.2%}")
+    with right:
+        st.markdown("#### High-risk rate by ticket size")
+        b = merchant_ticket_rates(name)
+        fig = px.bar(b, x="label", y="high_rate", custom_data=["n", "n_high", "range"])
+        fig.update_traces(marker_color=BLUE, marker_cornerradius=4,
+                          hovertemplate="%{customdata[2]}<br>%{y:.2%} · %{customdata[1]:,} of %{customdata[0]:,}<extra></extra>")
+        fig.add_hline(y=avg_rate, line_dash="dash", line_color="#8A94A6", line_width=1.5)
+        fig = style_fig(fig, height=360)
+        fig.update_yaxes(tickformat=".1%", rangemode="tozero", title=None)
+        fig.update_xaxes(title=None, type="category", tickangle=0)
+        st.plotly_chart(fig, width="stretch")
+        st.caption("Five equal-count bands · dashed line: merchant average")
 
 
 def open_cases_for(name: str) -> int:
@@ -1445,23 +1563,35 @@ def home_splash_css():
 
 
 def portal_sidebar(user: str, detail: str, items: list, state_key: str):
-    """左側條列式選單。items：[(代號, 顯示名稱), ...]；回傳（目前頁面代號, 是否按了登出）"""
+    """左側條列式選單只在 Home 顯示；進入細項頁面後收起選單，改在上方顯示返回列，讓使用者專心處理該頁。
+    items：[(代號, 顯示名稱), ...]；回傳（目前頁面代號, 是否按了登出）"""
     if state_key not in st.session_state:
         st.session_state[state_key] = "home"
+    page = st.session_state[state_key]
+
+    if page != "home":
+        with st.container(key="topnav", horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
+            if st.button("Menu", icon=":material/arrow_back:", type="tertiary", key=f"back_{state_key}"):
+                st.session_state[state_key] = "home"
+                st.rerun()
+            st.markdown(f'<div class="lc-topnav-user"><b>{SYSTEM_NAME.upper()}</b>{user}</div>', unsafe_allow_html=True)
+            signed_out = st.button("Sign out", type="tertiary", key=f"signout_top_{state_key}")
+        return page, signed_out
+
     with st.sidebar:
         logo = logo_side_uri()
         logo_html = f'<img src="{logo}" class="lc-side-logo" alt="{BANK_NAME}">' if logo else ""
         st.markdown(f'{logo_html}<div class="lc-side-sys">{SYSTEM_NAME} · Fraud Defense</div>'
                     f'<div class="lc-side-user"><b>{user}</b><br>{detail}</div>', unsafe_allow_html=True)
         for key, label in items:
-            active = st.session_state[state_key] == key
+            active = page == key
             if st.button(label, key=f"nav_{state_key}_{key}", type="primary" if active else "tertiary", width="stretch"):
                 st.session_state[state_key] = key
                 st.rerun()
         st.divider()
         signed_out = st.button("Sign out", key=f"signout_{state_key}", width="stretch")
         st.markdown('<div class="lc-side-legal">Simulated system for a course project.</div>', unsafe_allow_html=True)
-    return st.session_state[state_key], signed_out
+    return page, signed_out
 
 
 def page_title(title: str, sub: str = ""):
@@ -1896,7 +2026,9 @@ def render_merchant_portal():
         c3.metric("High-risk rate", f"{row['high_rate']:.2%}",
                   delta=f"{(row['high_rate'] - port_rate) * 100:+.2f} pts vs. partner avg.", delta_color="inverse")
         c4.metric("Flagged amount", money_short(row['high_amt']))
+        st.markdown("#### High-risk rate vs. partner average")
         render_weekly_compare(name)
+        render_merchant_analytics(name, row["high_rate"])
         st.markdown("#### Weekly processed volume")
         w = weekly_high_rate(name)
         fig = px.bar(w, x="Date", y="volume", custom_data=["txns"])
