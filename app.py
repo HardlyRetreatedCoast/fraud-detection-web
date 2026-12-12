@@ -24,7 +24,8 @@ import streamlit as st
 # ---------------------------------------------------------
 # 0. 基本設定
 # ---------------------------------------------------------
-st.set_page_config(page_title="Logan Cox | Online Banking", page_icon=":material/account_balance:", layout="wide")
+SYSTEM_NAME = "Aegis"                     # 防詐系統名稱
+st.set_page_config(page_title="Aegis | Logan Cox", page_icon=":material/shield:", layout="wide")
 
 BANK_NAME = "Logan Cox"                   # 銀行名稱（虛構）
 TIMEZONE = ZoneInfo("Asia/Taipei")
@@ -167,6 +168,28 @@ def inject_css():
 @media (max-width: 900px) {{ .lc-grid {{ grid-template-columns: repeat(2, 1fr); }}
     .lc-steps {{ grid-template-columns: 1fr; }} .lc-hero-title {{ font-size: 2rem; }} }}
 
+/* 左側選單 */
+section[data-testid="stSidebar"] {{ background: #FFFFFF; border-right: 1px solid {LINE}; }}
+section[data-testid="stSidebar"] button {{ justify-content: flex-start; padding: 8px 14px; border-radius: 8px; }}
+section[data-testid="stSidebar"] button > div {{ justify-content: flex-start; }}
+section[data-testid="stSidebar"] [data-testid="stBaseButton-tertiary"] p {{ color: {INK}; font-weight: 500; }}
+section[data-testid="stSidebar"] [data-testid="stBaseButton-tertiary"]:hover {{ background: {SOFT}; }}
+section[data-testid="stSidebar"] [data-testid="stBaseButton-primary"] {{ background: {NAVY}; border-color: {NAVY}; }}
+section[data-testid="stSidebar"] [data-testid="stBaseButton-primary"] p {{ color: #fff; font-weight: 600; }}
+section[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {{ gap: 0.25rem; }}
+.lc-side-logo {{ display: block; width: 100%; max-width: 230px; height: auto; margin: 0 0 12px 0; }}
+.lc-side-sys {{ color: {GOLD}; font-size: .72rem; font-weight: 700; letter-spacing: .22em; text-transform: uppercase; margin-bottom: 14px; }}
+.lc-side-user {{ color: {MUTED}; font-size: .85rem; line-height: 1.5; padding: 10px 12px; background: {SOFT};
+    border-radius: 8px; margin-bottom: 12px; }}
+.lc-side-user b {{ color: {NAVY}; }}
+.lc-side-legal {{ color: #98A2B3; font-size: .7rem; margin-top: 10px; }}
+
+/* 登入卡片上的系統名稱、登入頁頁尾 */
+.lc-sys-name {{ font-family: 'Source Serif 4', Georgia, serif; color: {NAVY}; font-size: 2.1rem; font-weight: 700; line-height: 1; }}
+.lc-sys-sub {{ color: {GOLD}; font-size: .72rem; font-weight: 700; letter-spacing: .2em; text-transform: uppercase; margin: 6px 0 14px 0; }}
+.lc-login-legal {{ width: fit-content; margin: 0 auto; color: #E6ECF5; font-size: .72rem; padding: 5px 14px;
+    background: rgba(20,40,75,.62); border-radius: 999px; }}
+
 /* 顧客專區：虛擬卡片與帳戶摘要 */
 .lc-cardviz {{ background: linear-gradient(135deg, {NAVY} 0%, #2A5A9B 100%); border-radius: 16px; padding: 20px 22px;
     color: #fff; height: 100%; min-height: 170px; display: flex; flex-direction: column; justify-content: space-between;
@@ -196,7 +219,7 @@ def page_background_css():
     st.markdown(f"""<style>
 {page_bg}
 [class*="st-key-photohero"] {{ background: {hero_bg}; border-radius: 18px; padding: 28px 8px;
-    margin: 6px 0 18px 0; min-height: 66vh; }}
+    margin: 6px 0 18px 0; min-height: 74vh; }}
 .lc-photo-kicker {{ color: {NAVY_2}; font-size: .8rem; font-weight: 700; letter-spacing: .16em; text-transform: uppercase; }}
 .lc-photo-title {{ font-family: 'Source Serif 4', Georgia, serif; color: {NAVY}; font-size: 2.15rem; font-weight: 700;
     line-height: 1.15; margin: 8px 0 18px 0; text-shadow: 0 1px 14px rgba(255,255,255,.55); }}
@@ -313,7 +336,7 @@ def load_data(fraud_rate: float):
 # Streamlit 只在「函式本身的程式碼」改變時才重算暫存。若只改了別處（例如資料讀取方式），
 # 有些函式會繼續用舊結果。因此每次更新程式就改一下 APP_VERSION；日期換到新的一天時也會自動清除，
 # 讓「時間平移到昨天」每天都會更新。
-APP_VERSION = "2026-12-10"
+APP_VERSION = "2026-12-12"
 
 
 @st.cache_resource
@@ -1380,37 +1403,100 @@ def device_label(v) -> str:
     return NOT_PROVIDED if v == UNKNOWN else v
 
 
+# =========================================================
+# 前台系統版面：左側選單＋Logo 首頁（商家與個人共用）
+# =========================================================
+LOGO_FILE = DATA_DIR / "logo.png"   # 品牌 Logo 圖檔（與 app.py 放在同一資料夾）
+
+
+@st.cache_data
+def logo_home_uri():
+    """登入後首頁的整頁 Logo 圖"""
+    return ("data:image/png;base64," + base64.b64encode(LOGO_FILE.read_bytes()).decode()) if LOGO_FILE.exists() else None
+
+
+@st.cache_data
+def logo_side_uri():
+    """從 Logo 圖裁出標誌與字樣，去掉白底，放在左側選單上方"""
+    if not LOGO_FILE.exists():
+        return None
+    from io import BytesIO
+    from PIL import Image
+    im = Image.open(LOGO_FILE).convert("RGBA")
+    a = np.asarray(im).astype(np.int16)
+    ink = (765 - a[..., :3].sum(axis=2)) > 40                     # 非白色的部分就是 Logo
+    ys, xs = np.where(ink)
+    im = im.crop((max(xs.min() - 8, 0), max(ys.min() - 8, 0), xs.max() + 8, ys.max() + 8))
+    arr = np.asarray(im).copy()
+    darkness = 765 - arr[..., :3].astype(np.int16).sum(axis=2)      # 越接近白色越透明，邊緣保持平滑
+    arr[..., 3] = np.clip(darkness * 2.2, 0, 255).astype(np.uint8)
+    im = Image.fromarray(arr)
+    im.thumbnail((480, 200))
+    buf = BytesIO()
+    im.save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def home_splash_css():
+    uri = logo_home_uri()
+    if uri:
+        st.markdown(f"<style>[data-testid='stApp'] {{ background: #FEFEFE url('{uri}') right center / cover no-repeat; }}</style>",
+                    unsafe_allow_html=True)
+
+
+def portal_sidebar(user: str, detail: str, items: list, state_key: str):
+    """左側條列式選單。items：[(代號, 顯示名稱), ...]；回傳（目前頁面代號, 是否按了登出）"""
+    if state_key not in st.session_state:
+        st.session_state[state_key] = "home"
+    with st.sidebar:
+        logo = logo_side_uri()
+        logo_html = f'<img src="{logo}" class="lc-side-logo" alt="{BANK_NAME}">' if logo else ""
+        st.markdown(f'{logo_html}<div class="lc-side-sys">{SYSTEM_NAME} · Fraud Defense</div>'
+                    f'<div class="lc-side-user"><b>{user}</b><br>{detail}</div>', unsafe_allow_html=True)
+        for key, label in items:
+            active = st.session_state[state_key] == key
+            if st.button(label, key=f"nav_{state_key}_{key}", type="primary" if active else "tertiary", width="stretch"):
+                st.session_state[state_key] = key
+                st.rerun()
+        st.divider()
+        signed_out = st.button("Sign out", key=f"signout_{state_key}", width="stretch")
+        st.markdown('<div class="lc-side-legal">Simulated system for a course project.</div>', unsafe_allow_html=True)
+    return st.session_state[state_key], signed_out
+
+
+def page_title(title: str, sub: str = ""):
+    st.markdown(f"## {title}")
+    if sub:
+        st.caption(sub)
+
+
 # ---------------------------------------------------------
 # 4-1. 前台首頁（未登入）
 # ---------------------------------------------------------
 def render_customer_landing():
-    if brand_bar("Business & Personal Banking", button="Staff portal", key="landing"):
+    if brand_bar(f"{SYSTEM_NAME} Fraud Defense", button="Staff portal", key="landing"):
         st.session_state.page = "login"
         st.rerun()
 
-    # ---- 主視覺：總行照片為整頁背景，標語與登入框放在右側 ----
     page_background_css()
     with st.container(key="photohero"):
-        _, right = st.columns([1.25, 1], gap="large")
+        _, right = st.columns([1.35, 1], gap="large")
         with right:
-            st.markdown('<div class="lc-photo-kicker">Business Banking</div>'
-                        '<div class="lc-photo-title">Fraud protection built into every payment you accept.</div>',
-                        unsafe_allow_html=True)
+            st.write("")
             with st.container(key="logincard"):
+                st.markdown(f'<div class="lc-sys-name">{SYSTEM_NAME}</div>'
+                            f'<div class="lc-sys-sub">Fraud Defense · {BANK_NAME}</div>', unsafe_allow_html=True)
                 kind = st.segmented_control("Account type", ["Business", "Personal"], default="Business",
                                             label_visibility="collapsed", key="login_kind") or "Business"
                 if kind == "Business":
                     render_merchant_login()
                 else:
                     render_personal_login()
-
-    with st.container(key="contentpanel"):
-        render_landing_content()
+    st.markdown(f'<div class="lc-login-legal">© 2026 {BANK_NAME} · Simulated system for a course project. '
+                f'Not a real financial institution.</div>', unsafe_allow_html=True)
 
 
 def render_merchant_login():
-    st.markdown('<div class="lc-login-title">Business Online Banking</div>'
-                '<div class="lc-login-sub">Sign in with your Merchant ID and password.</div>', unsafe_allow_html=True)
     with st.form("merchant_login", border=False):
         username = st.text_input("Merchant ID")
         password = st.text_input("Password", type="password")
@@ -1420,14 +1506,13 @@ def render_merchant_login():
         accounts = get_merchant_accounts()
         if mid in accounts and mid in MERCHANT_BY_ID and hmac.compare_digest(password, str(accounts[mid])):
             st.session_state.merchant = mid
+            st.session_state.nav_merchant = "home"
             st.rerun()
         else:
-            st.error("Incorrect Merchant ID or password. Please try again.")
+            st.error("Invalid Merchant ID or password.")
 
 
 def render_personal_login():
-    st.markdown('<div class="lc-login-title">Personal Online Banking</div>'
-                '<div class="lc-login-sub">Sign in with your User ID and password.</div>', unsafe_allow_html=True)
     with st.form("customer_login", border=False):
         username = st.text_input("User ID")
         password = st.text_input("Password", type="password")
@@ -1437,54 +1522,10 @@ def render_personal_login():
         if username in accounts and username in CUSTOMER_PROFILES and \
                 hmac.compare_digest(password, str(accounts[username])):
             st.session_state.customer = username
+            st.session_state.nav_personal = "home"
             st.rerun()
         else:
-            st.error("Incorrect user ID or password. Please try again.")
-
-
-def render_landing_content():
-    st.markdown(f'<div class="lc-section-sub" style="font-size:1.05rem;max-width:54rem">Every card payment your '
-                f'business accepts through {BANK_NAME} is screened by our machine-learning fraud detection system. '
-                f'Risky transactions are flagged before you ship, and our risk team stands behind every escalation.</div>',
-                unsafe_allow_html=True)
-
-    # ---- 企業服務（主打）----
-    services = [
-        ("shield", "Real-time transaction screening",
-         "Every card payment you accept is scored by our fraud model, so risky orders are flagged before fulfilment."),
-        ("bell", "Flagged transaction review",
-         "Review high-risk transactions in one place and decide to accept, decline, or escalate each one."),
-        ("upload", "Batch risk check",
-         "Upload a batch of orders, such as today's sales, and screen every transaction in seconds."),
-        ("scale", "Escalation to our risk team",
-         f"Escalate suspicious transactions to {BANK_NAME} investigators and track each case to resolution."),
-    ]
-    cards = "".join(f'<div class="lc-card"><div class="lc-icon">{icon_svg(i)}</div>'
-                    f'<div class="lc-card-title">{t}</div><div class="lc-card-text">{d}</div></div>'
-                    for i, t, d in services)
-    st.markdown(f'<div class="lc-section-title">Merchant risk services</div>'
-                f'<div class="lc-section-sub">Included for every {BANK_NAME} partner merchant.</div>'
-                f'<div class="lc-grid">{cards}</div>', unsafe_allow_html=True)
-
-    # ---- 運作流程（商家）----
-    steps = [
-        ("We screen", "Our model scores every card payment you accept and flags the ones that look out of pattern."),
-        ("You decide", "Review flagged transactions in Business Banking: accept, decline, or escalate."),
-        ("We investigate", f"Escalated cases go to the {BANK_NAME} risk team. Track each case until it is closed."),
-    ]
-    st.markdown('<div class="lc-section-title" style="margin-top:30px">How it works</div>'
-                '<div class="lc-steps">' + "".join(
-                    f'<div class="lc-step"><div class="lc-step-num">{n}</div><div class="lc-card-title">{t}</div>'
-                    f'<div class="lc-card-text">{d}</div></div>' for n, (t, d) in enumerate(steps, 1)) + '</div>',
-                unsafe_allow_html=True)
-
-    # ---- 個人網銀（次要）----
-    st.markdown(f"""
-<div class="lc-section-title" style="margin-top:30px;font-size:1.3rem">Personal banking</div>
-<div class="lc-section-sub">{BANK_NAME} cardholders are protected too. Select <b>Personal</b> above to sign in and
-confirm suspicious transactions, report unauthorized charges, file disputes, or check statements from other cards.</div>
-""", unsafe_allow_html=True)
-    site_footer()
+            st.error("Invalid User ID or password.")
 
 
 # ---------------------------------------------------------
@@ -1496,14 +1537,60 @@ def render_customer_portal():
     txns = build_customer_txns(name)
     card_label = f"{p['card4'].upper()} {CARD6_LABEL.get(p['card6'], '')} •••• {p['last4']}"
 
-    if brand_bar("Personal Online Banking", note=f"Welcome, {name}", button="Sign out", key="portal"):
+    # 待確認：模型判定為高風險、且顧客尚未回覆的交易
+    flagged_all = txns[txns["level"] == HIGH]
+    pending = flagged_all[[latest_report(name, int(t)) is None for t in flagged_all["TransactionID"]]]
+
+    page, signed_out = portal_sidebar(
+        name, card_label,
+        [("home", "Home"), ("account", "Account Summary"),
+         ("pending", f"Pending Confirmation ({len(pending)})" if len(pending) else "Pending Confirmation"),
+         ("history", "Transaction History"), ("statement", "Statement Risk Check"),
+         ("cases", "Case Status"), ("dispute", "Dispute a Transaction")],
+        "nav_personal")
+    if signed_out:
         st.session_state.customer = None
         st.session_state.reporting = None
         st.session_state["bill_result_Personal"] = None
+        st.session_state.nav_personal = "home"
         st.rerun()
 
-    # ---- 帳戶摘要：虛擬卡片＋近 30 天統計 ----
-    flagged_all = txns[txns["level"] == HIGH]
+    if page == "home":
+        home_splash_css()
+        return
+
+    # ---- Account Summary：虛擬卡片＋近 30 天統計 ----
+    if page == "account":
+        page_title("Account Summary")
+        render_account_summary(name, p, txns, flagged_all)
+
+    # ---- Pending Confirmation ----
+    if page == "pending":
+        page_title("Pending Confirmation")
+        render_pending(name, pending, card_label)
+
+    # ---- Transaction History ----
+    if page == "history":
+        page_title("Transaction History", "Last 30 days")
+        render_history(name, txns)
+
+    # ---- Statement Risk Check（顧客上傳，最近鄰居法估計）----
+    if page == "statement":
+        page_title("Statement Risk Check")
+        render_bill_check(name)
+
+    # ---- Case Status ----
+    if page == "cases":
+        page_title("Case Status")
+        render_case_list(name, "No reports or disputes.")
+
+    # ---- Dispute a Transaction ----
+    if page == "dispute":
+        page_title("Dispute a Transaction")
+        render_dispute(name, txns)
+
+
+def render_account_summary(name, p, txns, flagged_all):
     card_col, s1, s2, s3 = st.columns([1.5, 1, 1, 1], vertical_alignment="center")
     card_col.markdown(f"""
 <div class="lc-cardviz">
@@ -1514,25 +1601,12 @@ def render_customer_portal():
     s1.metric("Transactions (30 days)", f"{len(txns)}")
     s2.metric("Total spend (30 days)", f"${txns['TransactionAmt'].sum():,.2f}")
     s3.metric("Security alerts", f"{len(flagged_all)}")
-    st.write("")
 
-    # 待確認：模型判定為高風險、且顧客尚未回覆的交易
-    flagged = txns[txns["level"] == HIGH]
-    pending = flagged[[latest_report(name, int(t)) is None for t in flagged["TransactionID"]]]
-    if len(pending):
-        st.warning(f"You have {len(pending)} transaction(s) awaiting your confirmation. "
-                   "Please confirm whether you made them.")
-    else:
-        st.success("No transactions are awaiting your confirmation.")
 
-    tab_alert, tab_hist, tab_bill, tab_progress, tab_dispute = st.tabs(
-        ["Pending Confirmation", "Transaction History", "Statement Risk Check", "Case Status", "Dispute a Transaction"]
-    )
-
-    # ---- Pending Confirmation ----
-    with tab_alert:
+def render_pending(name, pending, card_label):
+    if True:
         if pending.empty:
-            st.info("There are no transactions that need your confirmation.")
+            st.info("No transactions awaiting confirmation.")
         for _, t in pending.iterrows():
             tid = int(t["TransactionID"])
             with st.container(border=True):
@@ -1544,8 +1618,6 @@ def render_customer_portal():
                         f"Time: {fmt_time(t['DisplayTime'])} · Amount: **USD {t['TransactionAmt']:,.2f}**  \n"
                         f"Card: {card_label} · Device: {device_label(t['DeviceType'])}"
                     )
-                    st.caption("This online transaction does not match your usual spending pattern. "
-                               "Please confirm whether you made it.")
                 with act:
                     if st.button("Yes, this was me", key=f"me_{tid}", width="stretch"):
                         add_report(name, tid, KIND_IS_ME, "Cardholder confirmed the transaction.", "",
@@ -1581,8 +1653,10 @@ def render_customer_portal():
                             st.toast("Your report has been received and will be reviewed shortly.")
                             st.rerun()
 
-    # ---- Transaction History ----
-    with tab_hist:
+
+
+def render_history(name, txns):
+    if True:
         def status_of(row):
             rep = latest_report(name, int(row["TransactionID"]))
             if rep:
@@ -1599,20 +1673,10 @@ def render_customer_portal():
         })
         st.dataframe(hist, hide_index=True, width="stretch",
                      column_config={"Amount (USD)": st.column_config.NumberColumn(format="dollar")})
-        st.caption("Transaction dates are simulated (shifted to the present).")
 
-    # ---- Statement Risk Check（顧客上傳，最近鄰居法估計）----
-    with tab_bill:
-        render_bill_check(name)
 
-    # ---- Case Status ----
-    with tab_progress:
-        render_case_list(name, "You have no reports or disputes.")
-
-    # ---- Dispute a Transaction ----
-    with tab_dispute:
-        st.markdown("If you have a question about an amount or a duplicate charge, submit a dispute below. "
-                    "We will review it once received.")
+def render_dispute(name, txns):
+    if True:
         options = {int(t["TransactionID"]): f"{fmt_time(t['DisplayTime'])} · USD {t['TransactionAmt']:,.2f} · "
                                             f"Transaction ID {int(t['TransactionID'])}"
                    for _, t in txns.iterrows()}
@@ -1627,9 +1691,7 @@ def render_customer_portal():
                 st.error("Please enter a description and a contact phone number.")
             else:
                 add_report(name, int(tid), f"Dispute: {dtype}", detail.strip(), contact.strip())
-                st.success("Your dispute has been received. Track its progress under Case Status.")
-
-    site_footer()
+                st.success("Dispute submitted.")
 
 
 # ---------------------------------------------------------
@@ -1637,14 +1699,8 @@ def render_customer_portal():
 # ---------------------------------------------------------
 def render_bill_check(name: str, client_type: str = "Personal"):
     result_key = f"bill_result_{client_type}"      # 個人與商家的檢測結果分開存
-    if client_type == "Merchant":
-        st.markdown("Upload a batch of transactions, such as today's orders, to screen them before fulfilment. "
-                    "Each transaction is compared with historically similar transactions to estimate its risk.")
-    else:
-        st.markdown("Upload a statement from another card or platform. Each transaction is compared with historically "
-                    "similar transactions to assess its risk.")
-    mode = st.radio("Check method", ["Upload a statement", "Enter one transaction", "Use a sample statement"],
-                    horizontal=True)
+    mode = st.radio("Input", ["Upload a statement", "Enter one transaction", "Use a sample statement"],
+                    horizontal=True, label_visibility="collapsed")
 
     if mode == "Upload a statement":
         st.download_button("Download statement template (CSV)", bill_template(),
@@ -1666,8 +1722,7 @@ def render_bill_check(name: str, client_type: str = "Personal"):
                          + (f" ({invalid} rows with an invalid amount were skipped)" if invalid else "") + ".")
                 st.write("Recognized columns: " + ", ".join(found))
                 if missing:
-                    st.caption("Missing columns: " + ", ".join(missing)
-                               + ". Missing fields are excluded from matching, which may reduce accuracy.")
+                    st.caption("Missing columns: " + ", ".join(missing))
                 st.dataframe(raw.head(5), hide_index=True, width="stretch")
             if st.button("Run check", type="primary", disabled=bill.empty):
                 st.session_state[result_key] = score_bill(bill)
@@ -1721,9 +1776,7 @@ def render_bill_check(name: str, client_type: str = "Personal"):
                      "Amount (USD)": st.column_config.NumberColumn(format="dollar"),
                      "High-Risk Share of Similar Txns": st.column_config.ProgressColumn(format="percent", min_value=0, max_value=1),
                  })
-    st.caption(f"Each transaction is compared with the {KNN_K} most similar historical transactions. "
-               "“Matched On” shows the conditions actually used; the more complete the conditions, the more reliable "
-               "the result. These are estimates for reference only.")
+    st.caption(f"kNN estimate · k = {KNN_K}")
     st.download_button("Download report (CSV)", view.drop(columns=["_score"]).to_csv(index=False).encode("utf-8-sig"),
                        file_name="statement_risk_report.csv", mime="text/csv")
 
@@ -1733,8 +1786,6 @@ def render_bill_check(name: str, client_type: str = "Personal"):
         return
     with st.container(border=True):
         st.markdown("**Report unauthorized transactions**")
-        st.caption("If any of the transactions above were not authorized by you, select them and submit a report "
-                   "for review by our risk team.")
         labels = {int(r["No."]): f"Item {int(r['No.'])} · {r['Transaction Time'] or 'time not provided'} · "
                                  f"USD {r['Amount (USD)']:,.2f} · {r['Risk Level']}"
                   for _, r in flagged.iterrows()}
@@ -1810,11 +1861,6 @@ def render_merchant_portal():
     mid = st.session_state.merchant
     m = MERCHANT_BY_ID[mid]
     name = m["name"]
-    if brand_bar("Business Banking", note=f"{name} · Merchant ID {mid.upper()}", button="Sign out", key="biz"):
-        st.session_state.merchant = None
-        st.session_state["bill_result_Merchant"] = None
-        st.rerun()
-
     txns = merchant_txns(name)
     summ = merchant_summary()
     row = summ.loc[name]
@@ -1824,26 +1870,32 @@ def render_merchant_portal():
     n_pending = sum(decisions.get((name, int(t)), {}).get("Decision", "Pending") == "Pending"
                     for t in flagged["TransactionID"])
 
-    st.markdown(f"## {name}")
-    st.caption(f"{m['category']} · Card payments processed by {BANK_NAME}")
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Transactions", f"{int(row['txns']):,}")
-    c2.metric("Processed volume", money_short(row['volume']))
-    c3.metric(f"Flagged high-risk ({row['high_rate']:.2%})", f"{int(row['high']):,}")
-    c4.metric("Flagged amount", money_short(row['high_amt']))
-    if n_pending:
-        st.warning(f"{n_pending:,} flagged transaction(s) are awaiting your decision.")
+    page, signed_out = portal_sidebar(
+        name, f"Merchant ID {mid.upper()}<br>{m['category']}",
+        [("home", "Home"), ("overview", "Overview"),
+         ("flagged", f"Flagged Transactions ({n_pending:,})" if n_pending else "Flagged Transactions"),
+         ("all", "All Transactions"), ("batch", "Batch Risk Check"), ("cases", "Case Status")],
+        "nav_merchant")
+    if signed_out:
+        st.session_state.merchant = None
+        st.session_state["bill_result_Merchant"] = None
+        st.session_state.nav_merchant = "home"
+        st.rerun()
 
-    tab_ov, tab_flag, tab_all, tab_batch, tab_cases = st.tabs(
-        ["Overview", "Flagged Transactions", "All Transactions", "Batch Risk Check", "Case Status"]
-    )
+    # ---- Home：品牌 Logo 首頁 ----
+    if page == "home":
+        home_splash_css()
+        return
 
     # ---- Overview ----
-    with tab_ov:
-        diff = row["high_rate"] - port_rate
-        st.markdown(f"Your high-risk rate is **{row['high_rate']:.2%}**, "
-                    f"{'above' if diff > 0 else 'below'} the {BANK_NAME} partner-merchant average of "
-                    f"**{port_rate:.2%}** by {abs(diff) * 100:.2f} percentage points.")
+    if page == "overview":
+        page_title("Overview", f"{name} · {m['category']}")
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Transactions", f"{int(row['txns']):,}")
+        c2.metric("Processed volume", money_short(row['volume']))
+        c3.metric("High-risk rate", f"{row['high_rate']:.2%}",
+                  delta=f"{(row['high_rate'] - port_rate) * 100:+.2f} pts vs. partner avg.", delta_color="inverse")
+        c4.metric("Flagged amount", money_short(row['high_amt']))
         render_weekly_compare(name)
         st.markdown("#### Weekly processed volume")
         w = weekly_high_rate(name)
@@ -1853,14 +1905,12 @@ def render_merchant_portal():
         fig.update_yaxes(tickprefix="$", tickformat="~s", title=None)
         fig.update_xaxes(title=None)
         st.plotly_chart(style_fig(fig, height=300), width="stretch")
-        st.caption("Transaction dates are simulated (shifted to the present).")
 
     # ---- Flagged Transactions：商家逐筆決定 ----
-    with tab_flag:
-        st.markdown("Transactions flagged as **high risk** by our fraud model. Decide whether to **accept** "
-                    "(fulfil the order), **decline** (cancel and refund), or **escalate** to the "
-                    f"{BANK_NAME} risk team for investigation.")
-        show = st.radio("Show", ["Awaiting decision", "All flagged"], horizontal=True, key="flag_show")
+    if page == "flagged":
+        page_title("Flagged Transactions", f"{len(flagged):,} flagged · {n_pending:,} awaiting decision")
+        show = st.radio("Show", ["Awaiting decision", "All flagged"], horizontal=True, key="flag_show",
+                        label_visibility="collapsed")
         view = flagged.assign(
             Decision=[decisions.get((name, int(t)), {}).get("Decision", "Pending") for t in flagged["TransactionID"]],
             Note=[decisions.get((name, int(t)), {}).get("Note", "") for t in flagged["TransactionID"]],
@@ -1868,9 +1918,9 @@ def render_merchant_portal():
         if show == "Awaiting decision":
             view = view[view["Decision"] == "Pending"]
         view = view.sort_values("risk_score", ascending=False).head(200)
-        st.caption(f"Showing up to 200 transactions, highest risk first ({len(flagged):,} flagged in total).")
+        st.caption("Top 200 by risk score")
         if view.empty:
-            st.success("No flagged transactions are awaiting your decision.")
+            st.success("No flagged transactions awaiting decision.")
         else:
             table = pd.DataFrame({
                 "Transaction ID": view["TransactionID"].astype(int),
@@ -1910,27 +1960,28 @@ def render_merchant_portal():
                 st.rerun()
 
     # ---- All Transactions ----
-    with tab_all:
+    if page == "all":
+        page_title("All Transactions")
         f1, f2 = st.columns([2, 1])
         levels = f1.multiselect("Risk level", [HIGH, MEDIUM, LOW], key="m_levels")
         search = f2.text_input("Search transaction ID", key="m_search")
         view = txns[txns["level"].isin(levels)] if levels else txns
         if search.strip().isdigit():
             view = view[view["TransactionID"] == int(search.strip())]
-        st.markdown(f"**{len(view):,}** transactions. Showing the 500 most recent.")
+        st.caption(f"{len(view):,} transactions · latest 500 shown")
         show_table(view.head(500))
-        st.download_button("Download transactions (CSV)", merchant_csv(name, tuple(levels)),
+        st.download_button("Export CSV", merchant_csv(name, tuple(levels)),
                            file_name=f"{mid}_transactions.csv", mime="text/csv")
 
     # ---- Batch Risk Check：上傳一批交易（例如今天的訂單）做風險檢測 ----
-    with tab_batch:
+    if page == "batch":
+        page_title("Batch Risk Check")
         render_bill_check(name, client_type="Merchant")
 
     # ---- Case Status ----
-    with tab_cases:
-        render_case_list(name, "You have not escalated any transactions.")
-
-    site_footer()
+    if page == "cases":
+        page_title("Case Status")
+        render_case_list(name, "No escalated cases.")
 
 
 def render_front():
