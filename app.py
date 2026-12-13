@@ -11,6 +11,7 @@
 import base64
 import hmac
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -140,6 +141,9 @@ def inject_css():
 .lc-name {{ font-family: 'Source Serif 4', Georgia, serif; color: #fff; font-size: 1.6rem; font-weight: 700;
     letter-spacing: .02em; line-height: 1; }}
 .lc-context {{ color: #C9D3E3; font-size: .8rem; letter-spacing: .1em; text-transform: uppercase; text-align: center; }}
+.st-key-brandbar_landing .lc-name {{ font-size: 2.5rem; }}
+.st-key-brandbar_landing .lc-context {{ font-size: 1.05rem; letter-spacing: .16em; color: #DCE4F0; }}
+.st-key-brandbar_landing button p {{ font-size: 1rem; }}
 .lc-note {{ color: #C9D3E3; font-size: .8rem; text-align: right; margin-bottom: 6px; }}
 
 /* 前台首頁：主視覺區 */
@@ -181,6 +185,8 @@ def inject_css():
 section[data-testid="stSidebar"] {{ background: #FFFFFF; border-right: 1px solid {LINE}; }}
 section[data-testid="stSidebar"] button {{ justify-content: flex-start; padding: 8px 14px; border-radius: 8px; }}
 section[data-testid="stSidebar"] button > div {{ justify-content: flex-start; }}
+section[data-testid="stSidebar"] {{ min-width: 330px !important; }}
+section[data-testid="stSidebar"] button p {{ text-align: left; white-space: nowrap; }}
 section[data-testid="stSidebar"] [data-testid="stBaseButton-tertiary"] p {{ color: {INK}; font-weight: 500; }}
 section[data-testid="stSidebar"] [data-testid="stBaseButton-tertiary"]:hover {{ background: {SOFT}; }}
 section[data-testid="stSidebar"] [data-testid="stBaseButton-primary"] {{ background: {NAVY}; border-color: {NAVY}; }}
@@ -192,6 +198,14 @@ section[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {{ gap: 0.25rem
     border-radius: 8px; margin-bottom: 12px; }}
 .lc-side-user b {{ color: {NAVY}; }}
 .lc-side-legal {{ color: #98A2B3; font-size: .7rem; margin-top: 10px; }}
+
+/* 快速跳頁輸入框與頁面代碼 */
+[class*="st-key-goto_"] input {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .8rem;
+    padding: 6px 10px; }}
+[class*="st-key-goto_"] [data-baseweb="input"] {{ min-height: 34px; height: 34px; }}
+section[data-testid="stSidebar"] [class*="st-key-goto_"] {{ margin-bottom: 14px; }}
+.lc-page-code {{ color: {GOLD}; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .8rem;
+    font-weight: 700; letter-spacing: .12em; margin-bottom: -6px; }}
 
 /* 細項頁面上方的返回列 */
 .st-key-topnav {{ border-bottom: 1px solid {LINE}; padding-bottom: 6px; margin: 2.4rem 0 4px 0; }}
@@ -249,8 +263,6 @@ def page_background_css():
 def brand_bar(subtitle: str, note: str = "", button: str | None = None, key: str = "main") -> bool:
     """頁面頂部的深藍品牌列；回傳右側按鈕是否被按下"""
     clicked = False
-    st.markdown('<style>[data-testid="stToolbar"] :is(button, a, span, p, svg) { color: #FFFFFF !important; }</style>',
-                unsafe_allow_html=True)
     with st.container(key=f"brandbar_{key}"):
         # 左：Logo＋名稱　中：所在區域（置中）　右：按鈕；左右欄寬度相同，中間文字才會在正中央
         left, mid, right = st.columns([1.3, 2, 1.3], vertical_alignment="center")
@@ -354,7 +366,7 @@ def load_data(fraud_rate: float):
 # Streamlit 只在「函式本身的程式碼」改變時才重算暫存。若只改了別處（例如資料讀取方式），
 # 有些函式會繼續用舊結果。因此每次更新程式就改一下 APP_VERSION；日期換到新的一天時也會自動清除，
 # 讓「時間平移到昨天」每天都會更新。
-APP_VERSION = "2026-12-13"
+APP_VERSION = "2026-12-13b"
 
 
 @st.cache_resource
@@ -1545,8 +1557,8 @@ def logo_home_uri():
 
 
 @st.cache_data
-def logo_side_uri():
-    """從 Logo 圖裁出標誌與字樣，去掉白底，放在左側選單上方"""
+def logo_cut_uri(max_size: tuple = (480, 200)):
+    """從 Logo 圖裁出標誌與字樣、去掉白底（左側選單與首頁共用）"""
     if not LOGO_FILE.exists():
         return None
     from io import BytesIO
@@ -1560,43 +1572,79 @@ def logo_side_uri():
     darkness = 765 - arr[..., :3].astype(np.int16).sum(axis=2)      # 越接近白色越透明，邊緣保持平滑
     arr[..., 3] = np.clip(darkness * 2.2, 0, 255).astype(np.uint8)
     im = Image.fromarray(arr)
-    im.thumbnail((480, 200))
+    im.thumbnail(max_size)
     buf = BytesIO()
     im.save(buf, format="PNG")
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
 
 
+def logo_side_uri():
+    return logo_cut_uri((480, 200))
+
+
 def home_splash_css():
-    uri = logo_home_uri()
+    uri = logo_cut_uri((1400, 600))
     if uri:
-        st.markdown(f"<style>[data-testid='stApp'] {{ background: #FEFEFE url('{uri}') right center / cover no-repeat; }}</style>",
+        st.markdown(f"<style>[data-testid='stApp'] {{ background: #FEFEFE; }}"
+                    f"[data-testid='stMain'] {{ background: url('{uri}') center 46% / min(64%, 820px) auto no-repeat; }}</style>",
                     unsafe_allow_html=True)
 
 
-def portal_sidebar(user: str, detail: str, items: list, state_key: str):
+GOTO_PATTERN = re.compile(r"/?\s*(?:to)?\s*([A-Za-z]\d{2})", re.IGNORECASE)
+
+
+def _goto(state_key: str, codes: dict, input_key: str):
+    """快速跳頁：輸入 /to A02、/toA02 或 A02 都可以"""
+    raw = st.session_state.get(input_key, "").strip()
+    st.session_state[input_key] = ""
+    m = GOTO_PATTERN.fullmatch(raw)
+    if m and m.group(1).upper() in codes:
+        st.session_state[state_key] = codes[m.group(1).upper()]
+    elif raw:
+        st.session_state["_goto_error"] = raw
+
+
+def goto_box(state_key: str, codes: dict):
+    input_key = f"goto_{state_key}"
+    st.text_input("Go to page", key=input_key, placeholder=f"/to {next(iter(codes))}", label_visibility="collapsed", width=150,
+                  on_change=_goto, args=(state_key, codes, input_key))
+    bad = st.session_state.pop("_goto_error", None)
+    if bad:
+        st.toast(f"Unknown page code: {bad}")
+
+
+def portal_sidebar(user: str, detail: str, items: list, state_key: str, prefix: str):
     """左側條列式選單只在 Home 顯示；進入細項頁面後收起選單，改在上方顯示返回列，讓使用者專心處理該頁。
+    每一頁有固定代碼（商家 A01、A02…；個人 B01、B02…），可在左上角輸入 /to 代碼直接跳頁。
     items：[(代號, 顯示名稱), ...]；回傳（目前頁面代號, 是否按了登出）"""
     if state_key not in st.session_state:
         st.session_state[state_key] = "home"
+    codes = {f"{prefix}{i:02d}": key for i, (key, _) in enumerate(items, start=1)}
+    code_of = {v: k for k, v in codes.items()}
     page = st.session_state[state_key]
+    st.session_state["_page_code"] = code_of.get(page, "")
 
     if page != "home":
         with st.container(key="topnav", horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
-            if st.button("Menu", icon=":material/arrow_back:", type="tertiary", key=f"back_{state_key}"):
-                st.session_state[state_key] = "home"
-                st.rerun()
+            with st.container(horizontal=True, vertical_alignment="center", width="content", gap="medium"):
+                goto_box(state_key, codes)
+                if st.button("Menu", icon=":material/arrow_back:", type="tertiary", key=f"back_{state_key}"):
+                    st.session_state[state_key] = "home"
+                    st.rerun()
             st.markdown(f'<div class="lc-topnav-user"><b>{SYSTEM_NAME.upper()}</b>{user}</div>', unsafe_allow_html=True)
             signed_out = st.button("Sign out", type="tertiary", key=f"signout_top_{state_key}")
         return page, signed_out
 
     with st.sidebar:
+        goto_box(state_key, codes)
         logo = logo_side_uri()
         logo_html = f'<img src="{logo}" class="lc-side-logo" alt="{BANK_NAME}">' if logo else ""
         st.markdown(f'{logo_html}<div class="lc-side-sys">{SYSTEM_NAME} · Fraud Defense</div>'
                     f'<div class="lc-side-user"><b>{user}</b><br>{detail}</div>', unsafe_allow_html=True)
-        for key, label in items:
+        for code, (key, label) in zip(codes, items):
             active = page == key
-            if st.button(label, key=f"nav_{state_key}_{key}", type="primary" if active else "tertiary", width="stretch"):
+            if st.button(f"{code}\u00a0\u00a0\u00a0{label}", key=f"nav_{state_key}_{key}",
+                         type="primary" if active else "tertiary", width="stretch"):
                 st.session_state[state_key] = key
                 st.rerun()
         st.divider()
@@ -1606,6 +1654,9 @@ def portal_sidebar(user: str, detail: str, items: list, state_key: str):
 
 
 def page_title(title: str, sub: str = ""):
+    code = st.session_state.get("_page_code", "")
+    if code:
+        st.markdown(f'<div class="lc-page-code">{code}</div>', unsafe_allow_html=True)
     st.markdown(f"## {title}")
     if sub:
         st.caption(sub)
@@ -1688,7 +1739,7 @@ def render_customer_portal():
          ("pending", f"Pending Confirmation ({len(pending)})" if len(pending) else "Pending Confirmation"),
          ("history", "Transaction History"), ("statement", "Statement Risk Check"),
          ("cases", "Case Status"), ("dispute", "Dispute a Transaction")],
-        "nav_personal")
+        "nav_personal", "B")
     if signed_out:
         st.session_state.customer = None
         st.session_state.reporting = None
@@ -2016,7 +2067,7 @@ def render_merchant_portal():
         [("home", "Home"), ("overview", "Overview"),
          ("flagged", f"Flagged Transactions ({n_pending:,})" if n_pending else "Flagged Transactions"),
          ("all", "All Transactions"), ("batch", "Batch Risk Check"), ("cases", "Case Status")],
-        "nav_merchant")
+        "nav_merchant", "A")
     if signed_out:
         st.session_state.merchant = None
         st.session_state["bill_result_Merchant"] = None
