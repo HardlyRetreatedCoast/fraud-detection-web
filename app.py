@@ -106,7 +106,9 @@ def inject_css():
 <style>
 /* 隱藏 Streamlit 預設的選單與部署按鈕，讓頁面更像正式網站 */
 #MainMenu, [data-testid="stAppDeployButton"], footer {{ visibility: hidden; }}
+[data-testid="stHeader"], [data-testid="stHeader"] * {{ pointer-events: none !important; }}
 [data-testid="stHeader"] {{ background: transparent; }}
+[data-testid="stHeader"] :is(button, a, button *, a *) {{ pointer-events: auto !important; }}   /* 頂端透明區不擋住下方品牌列的按鈕 */
 [data-testid="stMainBlockContainer"] {{ padding-top: 1.6rem; max-width: 1200px; }}
 [data-testid="stHeading"] :is(h1, h2, h3, h4), [data-testid="stMarkdownContainer"] :is(h1, h2, h3, h4) {{
     color: {NAVY} !important; font-family: 'Source Serif 4', Georgia, serif !important; letter-spacing: -0.01em; }}
@@ -121,8 +123,15 @@ def inject_css():
 .stTabs [data-baseweb="tab"] p {{ font-weight: 600; }}
 
 /* 頂部品牌列 */
+/* 滿版：從畫面最上緣開始，左右延伸到整個視窗；內容維持與主內容同寬並上下置中 */
 [class*="st-key-brandbar"] {{ background: linear-gradient(120deg, {NAVY} 0%, {NAVY_2} 100%);
-    border-radius: 14px; padding: 12px 22px; margin-bottom: 8px; }}
+    border-radius: 0; width: 100vw !important; max-width: 100vw !important; margin: -1.6rem 0 18px calc(50% - 50vw);
+    padding: 0 calc(50vw - 50% + 4px); min-height: 140px; justify-content: center; }}
+[data-testid="stMain"] {{ overflow-x: hidden; }}
+[class*="st-key-brandbar"] [data-testid="stMarkdownContainer"], [class*="st-key-brandbar"] [data-testid="stMarkdownContainer"] > div {{
+    margin: 0 !important; padding: 0 !important; }}
+/* 只放樣式設定的元件不佔版面（避免頁面頂端多出空白） */
+[data-testid="stElementContainer"]:has(style):not(:has(p, img, div[class^="lc-"])) {{ display: none; }}
 [class*="st-key-brandbar"] button {{ background: transparent; border: 1px solid rgba(255,255,255,.55); }}
 [class*="st-key-brandbar"] button p {{ color: #fff; font-weight: 600; }}
 [class*="st-key-brandbar"] button:hover {{ border-color: {GOLD}; }}
@@ -185,14 +194,14 @@ section[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {{ gap: 0.25rem
 .lc-side-legal {{ color: #98A2B3; font-size: .7rem; margin-top: 10px; }}
 
 /* 細項頁面上方的返回列 */
-.st-key-topnav {{ border-bottom: 1px solid {LINE}; padding-bottom: 6px; margin-bottom: 4px; }}
+.st-key-topnav {{ border-bottom: 1px solid {LINE}; padding-bottom: 6px; margin: 2.4rem 0 4px 0; }}
 .st-key-topnav [data-testid="stBaseButton-tertiary"] p {{ color: {NAVY}; font-weight: 600; }}
 .lc-topnav-user {{ color: {MUTED}; font-size: .85rem; }}
 .st-key-topnav [data-testid="stMarkdownContainer"], .st-key-topnav [data-testid="stMarkdownContainer"] > div {{ margin: 0 !important; padding: 0 !important; }}
 .lc-topnav-user b {{ color: {GOLD}; letter-spacing: .18em; font-size: .72rem; margin-right: 8px; }}
 
 /* 登入卡片上的系統名稱、登入頁頁尾 */
-.lc-sys-name {{ font-family: 'Source Serif 4', Georgia, serif; color: {GOLD}; font-size: 2.1rem; font-weight: 700; line-height: 1; }}
+.lc-sys-name {{ font-family: 'Source Serif 4', Georgia, serif; color: {GOLD}; font-size: 2.1rem; font-weight: 700; line-height: 1; letter-spacing: .06em; }}
 .lc-sys-sub {{ color: {GOLD}; font-size: .72rem; font-weight: 700; letter-spacing: .2em; text-transform: uppercase; margin: 6px 0 14px 0; }}
 .lc-login-legal {{ width: fit-content; margin: 0 auto; color: #E6ECF5; font-size: .72rem; padding: 5px 14px;
     background: rgba(20,40,75,.62); border-radius: 999px; }}
@@ -240,6 +249,8 @@ def page_background_css():
 def brand_bar(subtitle: str, note: str = "", button: str | None = None, key: str = "main") -> bool:
     """頁面頂部的深藍品牌列；回傳右側按鈕是否被按下"""
     clicked = False
+    st.markdown('<style>[data-testid="stToolbar"] :is(button, a, span, p, svg) { color: #FFFFFF !important; }</style>',
+                unsafe_allow_html=True)
     with st.container(key=f"brandbar_{key}"):
         # 左：Logo＋名稱　中：所在區域（置中）　右：按鈕；左右欄寬度相同，中間文字才會在正中央
         left, mid, right = st.columns([1.3, 2, 1.3], vertical_alignment="center")
@@ -343,7 +354,7 @@ def load_data(fraud_rate: float):
 # Streamlit 只在「函式本身的程式碼」改變時才重算暫存。若只改了別處（例如資料讀取方式），
 # 有些函式會繼續用舊結果。因此每次更新程式就改一下 APP_VERSION；日期換到新的一天時也會自動清除，
 # 讓「時間平移到昨天」每天都會更新。
-APP_VERSION = "2026-12-12b"
+APP_VERSION = "2026-12-13"
 
 
 @st.cache_resource
@@ -1614,7 +1625,7 @@ def render_customer_landing():
         with right:
             st.write("")
             with st.container(key="logincard"):
-                st.markdown(f'<div class="lc-sys-name">{SYSTEM_NAME}</div>'
+                st.markdown(f'<div class="lc-sys-name">{SYSTEM_NAME.upper()}</div>'
                             f'<div class="lc-sys-sub">Fraud Defense · {BANK_NAME}</div>', unsafe_allow_html=True)
                 kind = st.segmented_control("Account type", ["Business", "Personal"], default="Business",
                                             label_visibility="collapsed", key="login_kind") or "Business"
