@@ -380,7 +380,7 @@ def load_data(fraud_rate: float):
 # Streamlit 只在「函式本身的程式碼」改變時才重算暫存。若只改了別處（例如資料讀取方式），
 # 有些函式會繼續用舊結果。因此每次更新程式就改一下 APP_VERSION；日期換到新的一天時也會自動清除，
 # 讓「時間平移到昨天」每天都會更新。
-APP_VERSION = "2026-12-15"
+APP_VERSION = "2026-12-15b"
 
 
 @st.cache_resource
@@ -523,8 +523,20 @@ DISPUTE_TYPES = ["Incorrect amount", "Duplicate charge", "Goods or services not 
 
 
 @st.cache_resource
+def _report_store():
+    return []          # 每一筆回報是一個 dict（存在伺服器記憶體，網站重啟才會清空）
+
+
 def get_report_store():
-    return []          # 每一筆回報是一個 dict
+    """取得案件清單；網站更新前就建立的舊案件缺少新欄位，在這裡補齊，避免讀取時出錯"""
+    store = _report_store()
+    for r in store:
+        if "Replies" not in r:
+            r.setdefault("Internal Note", r.pop("Review Note", "") or "")
+            r.setdefault("Last Update", r.get("Submitted", now_str()))
+            r["Replies"] = []
+            r["Seen"] = 0
+    return store
 
 
 def add_report(customer: str, txn_id, kind: str, detail: str, contact: str,
