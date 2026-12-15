@@ -10,6 +10,7 @@
 
 import base64
 import hmac
+import html
 import json
 import re
 from datetime import datetime
@@ -199,6 +200,19 @@ section[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {{ gap: 0.25rem
 .lc-side-user b {{ color: {NAVY}; }}
 .lc-side-legal {{ color: #98A2B3; font-size: .7rem; margin-top: 10px; }}
 
+/* 案件狀態標籤與往來訊息 */
+.lc-badge {{ display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: .78rem; font-weight: 600;
+    white-space: nowrap; margin-left: 4px; }}
+.lc-badge-pending {{ background: #FBF3E1; color: #8A6514; }}
+.lc-badge-review {{ background: #E6EEF8; color: #1D4E89; }}
+.lc-badge-fraud {{ background: #FBE7E7; color: #A32323; }}
+.lc-badge-legit {{ background: #E4F4EA; color: #1E6B3A; }}
+.lc-msg {{ border-radius: 10px; padding: 10px 14px; margin: 8px 0; font-size: .92rem; line-height: 1.5; }}
+.lc-msg-client {{ background: {SOFT}; border-left: 3px solid #B8C2D1; }}
+.lc-msg-bank {{ background: #FFFFFF; border: 1px solid {LINE}; border-left: 3px solid {GOLD}; }}
+.lc-msg-head {{ color: {MUTED}; font-size: .78rem; margin-bottom: 4px; }}
+.lc-new {{ color: #FFFFFF; background: {GOLD}; border-radius: 4px; padding: 0 6px; font-size: .7rem; margin-left: 6px; }}
+
 /* 快速跳頁輸入框與頁面代碼 */
 [class*="st-key-goto_"] input {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .8rem;
     padding: 6px 10px; }}
@@ -366,7 +380,7 @@ def load_data(fraud_rate: float):
 # Streamlit 只在「函式本身的程式碼」改變時才重算暫存。若只改了別處（例如資料讀取方式），
 # 有些函式會繼續用舊結果。因此每次更新程式就改一下 APP_VERSION；日期換到新的一天時也會自動清除，
 # 讓「時間平移到昨天」每天都會更新。
-APP_VERSION = "2026-12-13b"
+APP_VERSION = "2026-12-15"
 
 
 @st.cache_resource
@@ -531,8 +545,62 @@ def add_report(customer: str, txn_id, kind: str, detail: str, contact: str,
         "Contact": contact,
         "Status": status,
         "Handled By": handler,
-        "Review Note": "",
+        "Last Update": now_str(),
+        "Internal Note": "",
+        "Replies": [],      # 銀行給客戶的正式回覆：[{"Time", "Status", "Message", "By"}]
+        "Seen": 0,          # 客戶已讀到第幾則回覆（用來顯示「新回覆」）
     })
+
+
+def add_reply(rec: dict, status: str, message: str, internal: str, by: str):
+    """風控人員完成一次覆核：更新狀態、留下給客戶的回覆與內部備註"""
+    rec["Status"] = status
+    rec["Handled By"] = by
+    rec["Last Update"] = now_str()
+    if message.strip():
+        rec["Replies"].append({"Time": now_str(), "Status": status, "Message": message.strip(), "By": by})
+    if internal.strip():
+        rec["Internal Note"] = (rec["Internal Note"] + "\n" if rec["Internal Note"] else "") + f"[{now_str()} {by}] {internal.strip()}"
+
+
+def unread_replies(client: str) -> int:
+    return sum(len(r["Replies"]) - r["Seen"] for r in get_report_store() if r["Client"] == client)
+
+
+# 覆核回覆範本（依客戶類型與決定預先帶入，人員可再修改）
+REPLY_TEMPLATES = {
+    "Personal": {
+        ST_REVIEW: "We have received your report and our fraud team is reviewing this transaction. "
+                   "We will update you within 2 business days.",
+        ST_FRAUD: "Our review confirms this transaction was not authorized by you. The charge will be reversed to your "
+                  "account and your card has been blocked. A replacement card will be issued.",
+        ST_LEGIT: "Our review found this transaction consistent with your usual card activity, including the device and "
+                  "billing details used. The charge stands. If you still do not recognize it, please contact us with further details.",
+    },
+    "Merchant": {
+        ST_REVIEW: "Escalation received. Our risk team is reviewing this transaction. Please hold fulfillment until we respond.",
+        ST_FRAUD: "Confirmed fraudulent. Please decline or cancel this order. The transaction has been added to our fraud records.",
+        ST_LEGIT: "Reviewed and cleared as legitimate. You may proceed with fulfillment.",
+    },
+}
+STATUS_TONE = {ST_PENDING: "pending", ST_REVIEW: "review", ST_FRAUD: "fraud", ST_LEGIT: "legit"}
+
+
+def status_badge(status: str, text: str = None) -> str:
+    return f'<span class="lc-badge lc-badge-{STATUS_TONE.get(status, "pending")}">{text or status}</span>'
+
+
+def render_thread(rec: dict, staff: bool):
+    """案件往來紀錄：客戶的說明 → 銀行的每一則回覆（客戶端與後台共用）"""
+    blocks = [f'<div class="lc-msg lc-msg-client"><div class="lc-msg-head">{rec["Client"]} · {rec["Submitted"]}</div>'
+              f'{html.escape(rec["Client Note"])}</div>']
+    for i, r in enumerate(rec["Replies"]):
+        new = (not staff) and i >= rec["Seen"]
+        blocks.append(
+            f'<div class="lc-msg lc-msg-bank"><div class="lc-msg-head">{BANK_NAME} Risk Team · {r["Time"]} '
+            f'{status_badge(r["Status"], customer_status({**rec, "Status": r["Status"]}) if not staff else None)}'
+            f'{" <b class=lc-new>NEW</b>" if new else ""}</div>{html.escape(r["Message"])}</div>')
+    st.markdown("".join(blocks), unsafe_allow_html=True)
 
 
 def pending_count() -> int:
@@ -1392,41 +1460,17 @@ def render_training_analysis():
 def render_reports_tab():
     store = get_report_store()
     st.subheader("Case review queue")
-    st.caption("Escalations from partner merchants and reports from personal customers appear here in real time. "
+    st.caption("Every case submitted by a client lands here: unauthorized-transaction reports and disputes from personal "
+               "customers, and escalations from partner merchants. A reviewer opens a case, checks the transaction against "
+               "the model's risk assessment, decides the outcome, and sends a written reply. The reply and the new status "
+               "appear immediately on the client's Case Status page. Internal notes stay within the bank. "
                "Data is held in memory and is cleared when the site restarts.")
 
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("All cases", len(store))
     c2.metric("Open", pending_count())
-    c3.metric("From merchants", sum(r["Client Type"] == "Merchant" for r in store))
+    c3.metric("Awaiting first reply", sum(r["Status"] == ST_PENDING for r in store))
     c4.metric("Confirmed fraud", sum(r["Status"] == ST_FRAUD for r in store))
-
-    if not store:
-        st.info("No cases yet. Merchant escalations and customer reports will appear here.")
-    else:
-        reports = pd.DataFrame(store)
-        st.markdown("Edit **Status** or **Review Note**, then click **Save review results** below.")
-        edited = st.data_editor(
-            reports, hide_index=True, width="stretch", key="report_editor",
-            disabled=[c for c in reports.columns if c not in ("Status", "Review Note")],
-            column_config={
-                "Status": st.column_config.SelectboxColumn(options=REPORT_STATUS, required=True),
-                "Amount (USD)": st.column_config.NumberColumn(format="dollar"),
-                "Client Note": st.column_config.TextColumn(width="medium"),
-                "Review Note": st.column_config.TextColumn(width="medium"),
-            },
-        )
-        b1, b2 = st.columns(2)
-        if b1.button("Save review results", type="primary", width="stretch"):
-            for rec, (_, row) in zip(store, edited.iterrows()):
-                if rec["Status"] != row["Status"] or rec["Review Note"] != row["Review Note"]:
-                    rec["Status"] = row["Status"]
-                    rec["Review Note"] = row["Review Note"]
-                    rec["Handled By"] = st.session_state.user
-            st.success("Saved.")
-            st.rerun()
-        b2.download_button("Download reports (CSV)", reports.to_csv(index=False).encode("utf-8-sig"),
-                           file_name="case_queue.csv", mime="text/csv", width="stretch")
 
     with st.expander("Testing: add a sample case"):
         if st.button("Generate a sample unauthorized transaction report"):
@@ -1434,6 +1478,104 @@ def render_reports_tab():
             add_report("Sample customer", int(t["TransactionID"]), KIND_NOT_ME,
                        "I did not make a purchase at this time and do not recognize this charge.", "0912-345-678")
             st.rerun()
+
+    if not store:
+        st.info("No cases yet. Merchant escalations and customer reports will appear here.")
+        return
+
+    view = st.segmented_control("Show", ["Open", "Closed", "All"], default="Open", key="case_filter")
+    open_set = (ST_PENDING, ST_REVIEW)
+    shown = [r for r in reversed(store)
+             if view == "All" or (view == "Open") == (r["Status"] in open_set)]
+    if not shown:
+        st.info(f"No {(view or 'open').lower()} cases.")
+        render_focused_case(store)
+        return
+
+    table = pd.DataFrame([{
+        "Case ID": r["Case ID"], "Status": r["Status"], "Submitted": r["Submitted"], "Client": r["Client"], "Client Type": r["Client Type"],
+        "Report Type": r["Report Type"], "Transaction ID": r["Transaction ID"], "Amount (USD)": r["Amount (USD)"],
+        "Model Risk Level": r["Model Risk Level"], "Replies": len(r["Replies"]),
+        "Last Update": r["Last Update"], "Handled By": r["Handled By"],
+    } for r in shown])
+    st.caption("Select a row to open the case.")
+    sel = st.dataframe(table, hide_index=True, width="stretch", on_select="rerun", selection_mode="single-row",
+                       key=f"case_table_{view}_{st.session_state.get('case_ver', 0)}", column_config={
+                           "Amount (USD)": st.column_config.NumberColumn(format="dollar"),
+                           "Replies": st.column_config.NumberColumn(width="small"),
+                       })
+    full = pd.DataFrame([{k: v for k, v in r.items() if k not in ("Replies", "Seen")} |
+                         {"Latest Reply": r["Replies"][-1]["Message"] if r["Replies"] else ""} for r in store])
+    st.download_button("Download cases (CSV)", full.to_csv(index=False).encode("utf-8-sig"),
+                       file_name="case_queue.csv", mime="text/csv")
+
+    rows = sel.selection.rows if sel and sel.selection else []
+    if rows:
+        st.session_state.case_focus = shown[rows[0]]["Case ID"]
+    render_focused_case(store)
+
+
+def render_focused_case(store: list):
+    """顯示目前開啟的案件（送出覆核後，案件可能已移到 Closed，但面板仍停留在該案件）"""
+    focus = next((r for r in store if r["Case ID"] == st.session_state.get("case_focus")), None)
+    if focus:
+        render_case_review(focus)
+
+
+def render_case_review(rec: dict):
+    """單一案件的覆核面板"""
+    st.divider()
+    head, badge = st.columns([3, 1])
+    head.markdown(f"### Case {rec['Case ID']} · {rec['Report Type']}")
+    badge.markdown(f'<div style="text-align:right;padding-top:14px">{status_badge(rec["Status"])}</div>',
+                   unsafe_allow_html=True)
+
+    left, right = st.columns([1, 1.15], gap="large")
+    with left:
+        st.markdown("#### Case details")
+        info = {"Client": f"{rec['Client']} ({rec['Client Type']})", "Submitted": rec["Submitted"],
+                "Contact": rec["Contact"] or "—", "Transaction ID": rec["Transaction ID"],
+                "Amount": f"${rec['Amount (USD)']:,.2f}" if rec["Amount (USD)"] is not None else "—",
+                "Model risk level": rec["Model Risk Level"]}
+        ref = rec["Transaction ID"]
+        match = df[df["TransactionID"] == int(ref)] if ref.isdigit() else df.iloc[0:0]
+        if not match.empty:
+            t = match.iloc[0]
+            info.update({
+                "Risk percentile": f"Riskier than {t['percentile']:.1f}% of transactions",
+                "Transaction time": fmt_time(t["Date"]), "Merchant": t["merchant"],
+                "Transaction type": product_label(t["ProductCD"]),
+                "Card": f"{t['card4']} / {t['card6']}", "Email domain": t["P_emaildomain"],
+                "Device": device_label(t["DeviceType"]),
+            })
+        st.dataframe(pd.DataFrame({"Field": list(info), "Value": [str(v) for v in info.values()]}),
+                     hide_index=True, width="stretch", height=35 * (len(info) + 1) + 3)
+        if rec["Internal Note"]:
+            st.markdown("#### Internal notes")
+            st.code(rec["Internal Note"], language=None, wrap_lines=True)
+
+    with right:
+        st.markdown("#### Correspondence")
+        render_thread(rec, staff=True)
+
+        st.markdown("#### Review decision")
+        options = [ST_REVIEW, ST_FRAUD, ST_LEGIT]
+        current = rec["Status"] if rec["Status"] in options else ST_REVIEW
+        decision = st.radio("Decision", options, index=options.index(current), horizontal=True,
+                            key=f"dec_{rec['Case ID']}")
+        template = REPLY_TEMPLATES.get(rec["Client Type"], REPLY_TEMPLATES["Personal"])[decision]
+        message = st.text_area("Reply to client (visible on the client's Case Status page)", value=template,
+                               height=120, key=f"reply_{rec['Case ID']}_{decision}")
+        internal = st.text_area("Internal note (bank staff only, optional)", height=80,
+                                key=f"internal_{rec['Case ID']}_{len(rec['Replies'])}")
+        if st.button("Send decision", type="primary", key=f"send_{rec['Case ID']}"):
+            if not message.strip():
+                st.error("A reply to the client is required.")
+            else:
+                add_reply(rec, decision, message, internal, st.session_state.user)
+                st.session_state.case_ver = st.session_state.get("case_ver", 0) + 1   # 清除表格選取，面板仍停在此案件
+                st.toast(f"Case {rec['Case ID']} updated: {decision}. The client can now see your reply.")
+                st.rerun()
 
 
 # =========================================================
@@ -1738,7 +1880,8 @@ def render_customer_portal():
         [("home", "Home"), ("account", "Account Summary"),
          ("pending", f"Pending Confirmation ({len(pending)})" if len(pending) else "Pending Confirmation"),
          ("history", "Transaction History"), ("statement", "Statement Risk Check"),
-         ("cases", "Case Status"), ("dispute", "Dispute a Transaction")],
+         ("cases", f"Case Status ({unread_replies(name)} new)" if unread_replies(name) else "Case Status"),
+         ("dispute", "Dispute a Transaction")],
         "nav_personal", "B")
     if signed_out:
         st.session_state.customer = None
@@ -2045,8 +2188,12 @@ def render_case_list(name: str, empty_msg: str):
             a.markdown(f"**Case {r['Case ID']}** · {r['Report Type']}")
             ref = r["Transaction ID"]
             a.caption(f"{'Transaction ' + ref if ref.isdigit() else ref} · Submitted {r['Submitted']}")
-            b.markdown(f"**{customer_status(r)}**")
+            b.markdown(f'<div style="text-align:right">{status_badge(r["Status"], customer_status(r))}</div>',
+                       unsafe_allow_html=True)
             st.progress(step[r["Status"]] / 3, text="Received → Under review → Closed")
+            if r["Replies"]:
+                render_thread(r, staff=False)
+        r["Seen"] = len(r["Replies"])          # 看過後，新回覆提示消失
 
 
 def render_merchant_portal():
@@ -2066,7 +2213,8 @@ def render_merchant_portal():
         name, f"Merchant ID {mid.upper()}<br>{m['category']}",
         [("home", "Home"), ("overview", "Overview"),
          ("flagged", f"Flagged Transactions ({n_pending:,})" if n_pending else "Flagged Transactions"),
-         ("all", "All Transactions"), ("batch", "Batch Risk Check"), ("cases", "Case Status")],
+         ("all", "All Transactions"), ("batch", "Batch Risk Check"),
+         ("cases", f"Case Status ({unread_replies(name)} new)" if unread_replies(name) else "Case Status")],
         "nav_merchant", "A")
     if signed_out:
         st.session_state.merchant = None
