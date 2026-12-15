@@ -380,7 +380,7 @@ def load_data(fraud_rate: float):
 # Streamlit 只在「函式本身的程式碼」改變時才重算暫存。若只改了別處（例如資料讀取方式），
 # 有些函式會繼續用舊結果。因此每次更新程式就改一下 APP_VERSION；日期換到新的一天時也會自動清除，
 # 讓「時間平移到昨天」每天都會更新。
-APP_VERSION = "2026-12-15b"
+APP_VERSION = "2026-12-15c"
 
 
 @st.cache_resource
@@ -571,6 +571,8 @@ def add_reply(rec: dict, status: str, message: str, internal: str, by: str):
     rec["Last Update"] = now_str()
     if message.strip():
         rec["Replies"].append({"Time": now_str(), "Status": status, "Message": message.strip(), "By": by})
+    if rec.get("Client Type") == "Merchant":
+        log_event(rec["Client"], f"{BANK_NAME} Risk Team", "Case update", f"Case {rec['Case ID']}", status)
     if internal.strip():
         rec["Internal Note"] = (rec["Internal Note"] + "\n" if rec["Internal Note"] else "") + f"[{now_str()} {by}] {internal.strip()}"
 
@@ -1853,8 +1855,11 @@ def render_merchant_login():
         if mid in accounts and mid in MERCHANT_BY_ID and hmac.compare_digest(password, str(accounts[mid])):
             st.session_state.merchant = mid
             st.session_state.nav_merchant = "home"
+            log_event(MERCHANT_BY_ID[mid]["name"], mid.upper(), "Sign in", "Merchant portal", "Successful sign-in")
             st.rerun()
         else:
+            if mid in MERCHANT_BY_ID:
+                log_event(MERCHANT_BY_ID[mid]["name"], mid.upper(), "Sign-in failed", "Merchant portal", "Incorrect password")
             st.error("Invalid Merchant ID or password.")
 
 
@@ -2044,6 +2049,13 @@ def render_dispute(name, txns):
 # ---------------------------------------------------------
 # 4-3. Statement Risk Check（顧客自行上傳其他卡片或平台的帳單）
 # ---------------------------------------------------------
+def set_bill_result(result_key: str, bill: pd.DataFrame, name: str, client_type: str):
+    st.session_state[result_key] = score_bill(bill)
+    if client_type == "Merchant":
+        log_event(name, st.session_state.merchant.upper(), "Batch risk check", "Uploaded transactions",
+                  f"{len(bill):,} transaction(s) checked")
+
+
 def render_bill_check(name: str, client_type: str = "Personal"):
     result_key = f"bill_result_{client_type}"      # 個人與商家的檢測結果分開存
     mode = st.radio("Input", ["Upload a statement", "Enter one transaction", "Use a sample statement"],
@@ -2072,7 +2084,7 @@ def render_bill_check(name: str, client_type: str = "Personal"):
                     st.caption("Missing columns: " + ", ".join(missing))
                 st.dataframe(raw.head(5), hide_index=True, width="stretch")
             if st.button("Run check", type="primary", disabled=bill.empty):
-                st.session_state[result_key] = score_bill(bill)
+                set_bill_result(result_key, bill, name, client_type)
 
     elif mode == "Enter one transaction":
         domains = [d for d in df["P_emaildomain"].value_counts().index if d != UNKNOWN][:30]
@@ -2094,14 +2106,14 @@ def render_bill_check(name: str, client_type: str = "Personal"):
                 "DeviceType": None if device == NOT_PROVIDED else device,
                 "addr1": None, "TxnID": None, "TxnTime": None,
             }])
-            st.session_state[result_key] = score_bill(bill)
+            set_bill_result(result_key, bill, name, client_type)
 
     else:
         sample = sample_bill()
         st.dataframe(sample, hide_index=True, width="stretch")
         if st.button("Run check", type="primary"):
             bill, *_ = normalize_bill(sample)
-            st.session_state[result_key] = score_bill(bill)
+            set_bill_result(result_key, bill, name, client_type)
 
     res = st.session_state.get(result_key)
     if res is None or res.empty:
@@ -2170,6 +2182,50 @@ def get_merchant_accounts():
 
 
 @st.cache_resource
+@st.cache_resource
+def get_audit_store():
+    """商家操作稽核紀錄（所有人共用；網站重啟後清空）"""
+    return []
+
+
+def log_event(merchant: str, user: str, action: str, target: str = "", detail: str = ""):
+    get_audit_store().append({"Time": datetime.now(TIMEZONE).strftime("%Y-%m-%d %H:%M:%S"), "Merchant": merchant,
+                              "User": user, "Action": action, "Target": target, "Detail": detail})
+
+
+@st.cache_resource
+def get_list_store():
+    """商家的黑白名單：{商家: {"Block": [...], "Allow": [...]}}"""
+    return {}
+
+
+def merchant_lists(name: str) -> dict:
+    return get_list_store().setdefault(name, {"Block": [], "Allow": []})
+
+
+# 黑白名單可設定的欄位：名稱 → 從交易資料取出比對值的方法
+def _region(v) -> str:
+    return NOT_PROVIDED if pd.isna(v) else f"Region {int(v)}"
+
+
+LIST_DIMENSIONS = {
+    "Email domain": lambda t: t["P_emaildomain"].replace({UNKNOWN: NOT_PROVIDED}),
+    "Card": lambda t: t["card4"] + " / " + t["card6"],
+    "Billing region": lambda t: t["addr1"].map(_region),
+    "Device": lambda t: t["DeviceInfo"].replace({UNKNOWN: NOT_PROVIDED}),
+}
+
+
+def list_status(name: str, t: pd.DataFrame) -> pd.Series:
+    """每筆交易是否命中黑名單（Blocked）或白名單（Allowed）"""
+    out = pd.Series("", index=t.index)
+    lists = merchant_lists(name)
+    for kind, label in (("Allow", "Allowed"), ("Block", "Blocked")):     # 黑名單優先
+        for e in lists[kind]:
+            out[LIST_DIMENSIONS[e["Type"]](t) == e["Value"]] = label
+    return out
+
+
 def get_decision_store():
     """商家對被標記交易的處理決定（所有人共用；網站重啟後清空）：{(商家, 交易編號): {...}}"""
     return {}
@@ -2226,9 +2282,11 @@ def render_merchant_portal():
         [("home", "Home"), ("overview", "Overview"),
          ("flagged", f"Flagged Transactions ({n_pending:,})" if n_pending else "Flagged Transactions"),
          ("all", "All Transactions"), ("batch", "Batch Risk Check"),
-         ("cases", f"Case Status ({unread_replies(name)} new)" if unread_replies(name) else "Case Status")],
+         ("cases", f"Case Status ({unread_replies(name)} new)" if unread_replies(name) else "Case Status"),
+         ("velocity", "Velocity Monitor"), ("lists", "Block & Allow Lists"), ("audit", "Audit Log")],
         "nav_merchant", "A")
     if signed_out:
+        log_event(name, mid.upper(), "Sign out", "Merchant portal")
         st.session_state.merchant = None
         st.session_state["bill_result_Merchant"] = None
         st.session_state.nav_merchant = "home"
@@ -2272,6 +2330,7 @@ def render_merchant_portal():
         if show == "Awaiting decision":
             view = view[view["Decision"] == "Pending"]
         view = view.sort_values("risk_score", ascending=False).head(200)
+        view = view.assign(List=list_status(name, view))
         st.caption("Top 200 by risk score")
         if view.empty:
             st.success("No flagged transactions awaiting decision.")
@@ -2286,6 +2345,7 @@ def render_merchant_portal():
                 "Risk score": (view["risk_score"] * 100).round(1),
                 "Decision": view["Decision"],
                 "Note": view["Note"],
+                "List": view["List"],
             })
             edited = st.data_editor(
                 table, hide_index=True, width="stretch", key=f"flag_editor_{show}",
@@ -2306,10 +2366,14 @@ def render_merchant_portal():
                         continue
                     decisions[key] = {"Decision": r["Decision"], "Note": r["Note"], "Updated": now_str()}
                     changed += 1
+                    log_event(name, mid.upper(), "Decision", f"Transaction {int(r['Transaction ID'])}",
+                              f"{old['Decision']} → {r['Decision']}" + (f" · Note: {r['Note']}" if r["Note"] else ""))
                     if r["Decision"] == "Escalate to bank" and old["Decision"] != "Escalate to bank":
                         add_report(name, int(r["Transaction ID"]), KIND_ESCALATE, r["Note"] or "(no note)",
                                    f"Merchant {mid.upper()}", client_type="Merchant")
                         escalated += 1
+                        log_event(name, mid.upper(), "Escalate to bank", f"Transaction {int(r['Transaction ID'])}",
+                                  "Case created for bank review")
                 st.success(f"Saved {changed} decision(s)" + (f"; {escalated} escalated to {BANK_NAME}." if escalated else "."))
                 st.rerun()
 
@@ -2324,8 +2388,10 @@ def render_merchant_portal():
             view = view[view["TransactionID"] == int(search.strip())]
         st.caption(f"{len(view):,} transactions · latest 500 shown")
         show_table(view.head(500))
-        st.download_button("Export CSV", merchant_csv(name, tuple(levels)),
-                           file_name=f"{mid}_transactions.csv", mime="text/csv")
+        if st.download_button("Export CSV", merchant_csv(name, tuple(levels)),
+                              file_name=f"{mid}_transactions.csv", mime="text/csv"):
+            log_event(name, mid.upper(), "Data export", "All Transactions",
+                      f"CSV · filter: {', '.join(levels) if levels else 'all levels'}")
 
     # ---- Batch Risk Check：上傳一批交易（例如今天的訂單）做風險檢測 ----
     if page == "batch":
@@ -2336,6 +2402,258 @@ def render_merchant_portal():
     if page == "cases":
         page_title("Case Status")
         render_case_list(name, "No escalated cases.")
+
+    if page == "velocity":
+        page_title("Velocity Monitor")
+        render_velocity(name, mid)
+
+    if page == "lists":
+        page_title("Block & Allow Lists")
+        render_lists(name, mid, row["high_rate"])
+
+    if page == "audit":
+        page_title("Audit Log")
+        render_audit(name, mid)
+
+
+# ---------------------------------------------------------
+# Velocity Monitor：異常流量偵測
+# 以每小時為單位，和「過去 7 天同一時段的中位數」比較：
+#   Volume spike       交易量暴增
+#   Small-ticket burst 小額交易（該商家金額最低 10%）暴增，常見於盜刷前的測卡
+#   High-risk cluster  高風險交易集中出現（遠高於該商家平均）
+# ---------------------------------------------------------
+SENSITIVITY = {"Low": 4.0, "Medium": 3.0, "High": 2.0}
+
+
+@st.cache_data
+def small_ticket_cut(name: str) -> float:
+    """小額交易的門檻：該商家交易金額最低的 10%"""
+    return float(df.loc[df["merchant"] == name, "TransactionAmt"].quantile(0.10))
+
+
+@st.cache_data
+def merchant_hourly(name: str) -> pd.DataFrame:
+    t = df[df["merchant"] == name]
+    small_cut = small_ticket_cut(name)
+    h = (t.assign(is_high=t["level"] == HIGH, is_small=t["TransactionAmt"] <= small_cut)
+         .set_index("Date").resample("h")
+         .agg(n=("TransactionID", "size"), n_high=("is_high", "sum"), n_small=("is_small", "sum"),
+              amount=("TransactionAmt", "sum")))
+    hod = h.index.hour
+    for col, base in (("n", "base"), ("n_small", "base_small")):
+        h[base] = h.groupby(hod)[col].transform(lambda x: x.shift(1).rolling(7, min_periods=5).median())
+    return h.reset_index()
+
+
+@st.cache_data
+def velocity_alerts(name: str, mult: float) -> pd.DataFrame:
+    h = merchant_hourly(name).copy()
+    rate = h["n_high"].sum() / h["n"].sum()
+    min_n = max(5, int(np.ceil(h["n"].median() * 2)))
+    spike = (h["n"] >= mult * h["base"].clip(lower=2)) & (h["n"] >= min_n)
+    small = (h["n_small"] >= mult * h["base_small"].clip(lower=2)) & (h["n_small"] >= 6) & (h["n_small"] >= 0.3 * h["n"])
+    cluster = (h["n_high"] >= 3) & (h["n_high"] >= mult * rate * h["n"])
+    h["signals"] = [" · ".join(n for n, f in (("Volume spike", a), ("Small-ticket burst", b), ("High-risk cluster", c)) if f)
+                    for a, b, c in zip(spike, small, cluster)]
+    h["severity"] = np.where(cluster | (spike.astype(int) + small.astype(int) >= 2), "High", "Medium")
+    h["is_alert"] = h["signals"] != ""
+    return h
+
+
+def render_velocity(name: str, mid: str):
+    c1, c2 = st.columns([1, 1])
+    with c1:
+        period = st.segmented_control("Period", ["7 days", "30 days", "90 days"], default="30 days", key="vel_period")
+    with c2:
+        sens = st.segmented_control("Sensitivity", list(SENSITIVITY), default="Medium", key="vel_sens",
+                                    on_change=lambda: log_event(name, mid.upper(), "Setting changed", "Velocity sensitivity",
+                                                                str(st.session_state.get("vel_sens"))))
+    period, sens = period or "30 days", sens or "Medium"
+    h = velocity_alerts(name, SENSITIVITY[sens])
+    end = h["Date"].max()
+    h = h[h["Date"] > end - pd.Timedelta(days=int(period.split()[0]))]
+    alerts = h[h["is_alert"]]
+
+    normal = h[~h["is_alert"]]
+    r_alert = alerts["n_high"].sum() / max(alerts["n"].sum(), 1)
+    r_norm = normal["n_high"].sum() / max(normal["n"].sum(), 1)
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Alerts", f"{len(alerts):,}")
+    k2.metric("High severity", f"{(alerts['severity'] == 'High').sum():,}")
+    k3.metric("Peak hourly volume", f"{int(h['n'].max()):,}")
+    k4.metric("High-risk rate · alert hours", f"{r_alert:.2%}" if len(alerts) else "—",
+              delta=f"{(r_alert - r_norm) * 100:+.2f} pts vs. normal hours" if len(alerts) else None, delta_color="inverse")
+
+    st.markdown("#### Hourly transaction volume")
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=h["Date"], y=h["base"], name="Expected (7-day median, same hour)", mode="lines",
+                             line=dict(color="#8A94A6", width=1.5, dash="dot"),
+                             hovertemplate="%{x|%Y-%m-%d %H:00}<br>Expected %{y:.0f}<extra></extra>"))
+    fig.add_trace(go.Scatter(x=h["Date"], y=h["n"], name="Actual", mode="lines", line=dict(color=BLUE, width=1.5),
+                             hovertemplate="%{x|%Y-%m-%d %H:00}<br>%{y:,} transactions<extra></extra>"))
+    fig.add_trace(go.Scatter(x=alerts["Date"], y=alerts["n"], name="Alert", mode="markers",
+                             marker=dict(color=SERIES_COLORS[1], size=9, line=dict(color="white", width=2)),
+                             customdata=alerts[["signals"]],
+                             hovertemplate="%{x|%Y-%m-%d %H:00}<br>%{y:,} transactions<br>%{customdata[0]}<extra></extra>"))
+    fig = style_fig(fig, height=340)
+    fig.update_layout(showlegend=True, legend=dict(orientation="h", y=1.12, x=0, title=None))
+    fig.update_yaxes(title=None, rangemode="tozero")
+    fig.update_xaxes(title=None)
+    st.plotly_chart(fig, width="stretch")
+
+    st.markdown("#### Alerts")
+    if alerts.empty:
+        st.success("No alerts in this period.")
+        return
+    small_cut = small_ticket_cut(name)
+    table = pd.DataFrame({
+        "Hour": alerts["Date"].dt.strftime("%Y-%m-%d %H:00"),
+        "Severity": alerts["severity"],
+        "Signals": alerts["signals"],
+        "Transactions": alerts["n"].astype(int),
+        "Expected": alerts["base"].round(0),
+        "Volume × expected": (alerts["n"] / alerts["base"].clip(lower=1)).round(1),
+        "High-risk": alerts["n_high"].astype(int),
+        f"Small-ticket (≤ ${small_cut:,.2f})": alerts["n_small"].astype(int),
+        "Amount (USD)": alerts["amount"],
+    }).iloc[::-1].reset_index(drop=True)
+    sel = st.dataframe(table, hide_index=True, width="stretch", on_select="rerun", selection_mode="single-row",
+                       key=f"vel_table_{period}_{sens}", column_config={
+                           "Amount (USD)": st.column_config.NumberColumn(format="dollar"),
+                           "Expected": st.column_config.NumberColumn(format="%d"),
+                       })
+    rows = sel.selection.rows if sel and sel.selection else []
+    if rows:
+        start = pd.Timestamp(table.loc[rows[0], "Hour"])
+        t = merchant_txns(name)
+        t = t[(t["Date"] >= start) & (t["Date"] < start + pd.Timedelta(hours=1))]
+        st.markdown(f"#### Transactions · {table.loc[rows[0], 'Hour']}")
+        show_table(t.sort_values("risk_score", ascending=False))
+
+
+# ---------------------------------------------------------
+# Block & Allow Lists：黑白名單
+# ---------------------------------------------------------
+@st.cache_data
+def merchant_dim_stats(name: str, dim: str) -> pd.DataFrame:
+    t = df[df["merchant"] == name]
+    g = (pd.DataFrame({"Value": LIST_DIMENSIONS[dim](t).to_numpy(), "is_high": (t["level"] == HIGH).to_numpy()})
+         .groupby("Value").agg(n=("is_high", "size"), n_high=("is_high", "sum")).reset_index())
+    g["rate"] = g["n_high"] / g["n"]
+    return g.sort_values("n", ascending=False)
+
+
+def render_lists(name: str, mid: str, avg_rate: float):
+    lists = merchant_lists(name)
+    t = merchant_txns(name)
+    status = list_status(name, t)
+
+    blocked, allowed = t[status == "Blocked"], t[status == "Allowed"]
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Block rules", len(lists["Block"]))
+    k2.metric("Blocked transactions", f"{len(blocked):,}", help="Historical transactions that match the block list.")
+    k3.metric("Low-risk among blocked", f"{(blocked['level'] == LOW).sum():,}",
+              help="Transactions the model rates low risk that the block list would still decline.")
+    k4.metric("Flagged among allowed", f"{(allowed['level'] == HIGH).sum():,}",
+              help="High-risk transactions that the allow list would let through.")
+
+    st.markdown("#### Add a rule")
+    with st.container(border=True):
+        a, b, c = st.columns([1, 1, 2])
+        kind = a.segmented_control("List", ["Block", "Allow"], default="Block", key="list_kind") or "Block"
+        dim = b.selectbox("Type", list(LIST_DIMENSIONS), key="list_dim")
+        stats = merchant_dim_stats(name, dim).head(300)
+        lookup = stats.set_index("Value")
+        value = c.selectbox("Value", stats["Value"], key=f"list_val_{dim}",
+                            format_func=lambda v: f"{v}  ·  {int(lookup.loc[v, 'n']):,} txns  ·  "
+                                                  f"{lookup.loc[v, 'rate']:.1%} high-risk")
+        reason = st.text_input("Reason", key="list_reason", placeholder="e.g., repeated chargebacks from this domain")
+        if st.button(f"Add to {kind.lower()} list", type="primary"):
+            other = "Allow" if kind == "Block" else "Block"
+            if any(e["Type"] == dim and e["Value"] == value for e in lists[kind]):
+                st.warning("This rule already exists.")
+            elif any(e["Type"] == dim and e["Value"] == value for e in lists[other]):
+                st.error(f"{value} is on the {other.lower()} list. Remove it there first.")
+            else:
+                lists[kind].append({"Type": dim, "Value": value, "Reason": reason.strip(), "Added": now_str(),
+                                    "By": mid.upper()})
+                log_event(name, mid.upper(), f"{kind} list: add", f"{dim}: {value}", reason.strip())
+                st.rerun()
+
+    for kind in ("Block", "Allow"):
+        with st.container():
+            st.markdown(f"#### {kind} list")
+            entries = lists[kind]
+            if not entries:
+                st.caption("No rules.")
+                continue
+            tbl = pd.DataFrame(entries)
+            m = [int((LIST_DIMENSIONS[e["Type"]](t) == e["Value"]).sum()) for e in entries]
+            tbl.insert(2, "Matches", m)
+            sel = st.dataframe(tbl, hide_index=True, width="stretch", on_select="rerun", selection_mode="multi-row",
+                               key=f"list_tbl_{kind}_{len(entries)}")
+            rows = sel.selection.rows if sel and sel.selection else []
+            if st.button("Remove selected", key=f"rm_{kind}", disabled=not rows):
+                for i in sorted(rows, reverse=True):
+                    e = entries.pop(i)
+                    log_event(name, mid.upper(), f"{kind} list: remove", f"{e['Type']}: {e['Value']}")
+                st.rerun()
+
+    st.markdown("#### Suggested blocks")
+    sug = []
+    for dim in LIST_DIMENSIONS:
+        g = merchant_dim_stats(name, dim)
+        g = g[(g["n"] >= 30) & (g["rate"] >= max(3 * avg_rate, 0.10)) & (g["Value"] != NOT_PROVIDED)]
+        sug.append(g.assign(Type=dim))
+    sug = pd.concat(sug)
+    listed = {(e["Type"], e["Value"]) for k in ("Block", "Allow") for e in lists[k]}
+    sug = sug[pd.Series([(ty, v) not in listed for ty, v in zip(sug["Type"], sug["Value"])], index=sug.index, dtype=bool)]
+    sug = sug.sort_values("n_high", ascending=False).head(10)
+    if sug.empty:
+        st.caption("No segment stands out against your average high-risk rate.")
+        return
+    stbl = pd.DataFrame({"Type": sug["Type"], "Value": sug["Value"], "Transactions": sug["n"].astype(int),
+                         "High-risk": sug["n_high"].astype(int), "High-risk rate": sug["rate"],
+                         "vs. your average": (sug["rate"] / max(avg_rate, 1e-9)).round(1).astype(str) + "×"}).reset_index(drop=True)
+    sel = st.dataframe(stbl, hide_index=True, width="stretch", on_select="rerun", selection_mode="multi-row",
+                       key=f"sug_tbl_{len(listed)}", column_config={
+                           "High-risk rate": st.column_config.NumberColumn(format="percent")})
+    rows = sel.selection.rows if sel and sel.selection else []
+    if st.button("Block selected", disabled=not rows, key="sug_block"):
+        for i in rows:
+            r = stbl.loc[i]
+            lists["Block"].append({"Type": r["Type"], "Value": r["Value"], "Reason": "Suggested by Aegis",
+                                   "Added": now_str(), "By": mid.upper()})
+            log_event(name, mid.upper(), "Block list: add", f"{r['Type']}: {r['Value']}", "Suggested by Aegis")
+        st.rerun()
+
+
+# ---------------------------------------------------------
+# Audit Log：操作稽核紀錄
+# ---------------------------------------------------------
+def render_audit(name: str, mid: str):
+    events = [e for e in get_audit_store() if e["Merchant"] == name]
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Events", f"{len(events):,}")
+    k2.metric("Sign-ins", sum(e["Action"] == "Sign in" for e in events))
+    k3.metric("Failed sign-ins", sum(e["Action"] == "Sign-in failed" for e in events))
+    k4.metric("Decisions", sum(e["Action"] == "Decision" for e in events))
+    if not events:
+        st.caption("No events.")
+        return
+    log = pd.DataFrame(events).drop(columns="Merchant").iloc[::-1].reset_index(drop=True)
+    f1, f2 = st.columns([2, 1])
+    acts = f1.multiselect("Action", sorted(log["Action"].unique()), key="audit_actions")
+    q = f2.text_input("Search", key="audit_q", placeholder="Transaction ID, user, value…")
+    view = log[log["Action"].isin(acts)] if acts else log
+    if q.strip():
+        view = view[view.apply(lambda r: q.strip().lower() in " ".join(map(str, r.values)).lower(), axis=1)]
+    st.dataframe(view, hide_index=True, width="stretch", column_config={
+        "Detail": st.column_config.TextColumn(width="large")})
+    if st.download_button("Export audit log (CSV)", view.to_csv(index=False).encode("utf-8-sig"),
+                          file_name=f"{mid}_audit_log.csv", mime="text/csv"):
+        log_event(name, mid.upper(), "Data export", "Audit log", f"CSV · {len(view):,} event(s)")
 
 
 def render_front():
